@@ -1,0 +1,1354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover"
+  />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="format-detection" content="telephone=no" />
+  <title>FSD5 // 实时 GPU 全息 3D 视觉感知台</title>
+  <style>
+    :root {
+      --bg: #080b11;
+      --surface: #111622;
+      --panel-bg: rgba(14, 19, 30, 0.80);
+      --panel-border: rgba(120, 175, 255, 0.16);
+      --text-main: #f1f6ff;
+      --text-dim: rgba(196, 214, 240, 0.62);
+      --accent: #389bff;
+      --cyan: #48e5ff;
+      --green: #38e28c;
+      --amber: #ffbe4f;
+      --red: #ff545e;
+    }
+
+    body.light-theme {
+      --bg: #e4e9f2;
+      --surface: #edf1f8;
+      --panel-bg: rgba(255, 255, 255, 0.84);
+      --panel-border: rgba(15, 23, 42, 0.12);
+      --text-main: #0f172a;
+      --text-dim: rgba(30, 41, 59, 0.62);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      overscroll-behavior: none;
+      touch-action: none;
+      background: var(--bg);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "PingFang SC", sans-serif;
+    }
+
+    #app-shell {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+      padding-left: env(safe-area-inset-left);
+      padding-right: env(safe-area-inset-right);
+    }
+
+    #top-bar {
+      height: 50px;
+      flex: 0 0 50px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 12px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--panel-border);
+      z-index: 30;
+    }
+
+    .bar-group {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .app-title {
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.6px;
+      background: linear-gradient(90deg, #74c4ff, #48e5ff);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      white-space: nowrap;
+      margin-right: 4px;
+    }
+    body.light-theme .app-title {
+      background: linear-gradient(90deg, #1565d8, #0095c8);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: rgba(125, 145, 180, 0.13);
+      border: 1px solid var(--panel-border);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #888;
+      box-shadow: 0 0 8px currentColor;
+    }
+    .dot.ok { background: var(--green); color: var(--green); }
+    .dot.warn { background: var(--amber); color: var(--amber); }
+    .dot.err { background: var(--red); color: var(--red); }
+
+    .seg-group {
+      display: inline-flex;
+      background: rgba(125, 145, 180, 0.13);
+      border: 1px solid var(--panel-border);
+      border-radius: 10px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-main);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+    .btn:active { transform: scale(0.96); }
+    .btn.solid {
+      background: rgba(125, 145, 180, 0.16);
+      border-color: var(--panel-border);
+    }
+    .btn.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+      box-shadow: 0 0 12px rgba(56, 155, 255, 0.35);
+    }
+    .btn.danger {
+      background: rgba(255, 84, 94, 0.18);
+      border-color: rgba(255, 84, 94, 0.5);
+      color: var(--red);
+    }
+
+    #workspace {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      position: relative;
+      overflow: hidden;
+    }
+
+    #video-pane {
+      width: 39%;
+      min-width: 300px;
+      max-width: 620px;
+      display: flex;
+      flex-direction: column;
+      background: #080b11;
+      border-right: 1px solid var(--panel-border);
+      z-index: 10;
+    }
+
+    body.layout-3d #video-pane { display: none; }
+    body.layout-video #video-pane {
+      width: 100%;
+      max-width: none;
+      border-right: none;
+    }
+    body.layout-video #stage-3d { display: none; }
+
+    .pane-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--panel-border);
+      flex-shrink: 0;
+    }
+
+    #video-wrap {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #06080d;
+      position: relative;
+      overflow: hidden;
+    }
+
+    #main-stream {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    .stream-badge {
+      position: absolute;
+      left: 10px;
+      bottom: 10px;
+      padding: 4px 9px;
+      border-radius: 8px;
+      background: rgba(10, 14, 22, 0.76);
+      border: 1px solid rgba(120, 175, 255, 0.2);
+      font-size: 11px;
+      color: #dbe8ff;
+      pointer-events: none;
+    }
+
+    #tuning-panel {
+      flex-shrink: 0;
+      padding: 10px 12px;
+      background: var(--surface);
+      border-top: 1px solid var(--panel-border);
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 14px;
+    }
+    #tuning-panel.collapsed { display: none; }
+
+    .tune-item { display: flex; flex-direction: column; gap: 3px; }
+    .tune-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-dim);
+      font-variant-numeric: tabular-nums;
+    }
+    .tune-head b { color: var(--text-main); font-weight: 700; }
+    .tune-slider {
+      width: 100%;
+      margin: 0;
+      accent-color: var(--accent);
+      touch-action: pan-x;
+    }
+    .tune-actions {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 2px;
+    }
+
+    #stage-3d {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+      touch-action: none;
+    }
+    #stage-3d canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+
+    .stage-overlay-top {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      pointer-events: none;
+      z-index: 5;
+    }
+    .stage-overlay-top > * { pointer-events: auto; }
+
+    .stage-overlay-bottom {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      font-size: 11px;
+      color: var(--text-dim);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      pointer-events: none;
+      z-index: 5;
+    }
+
+    .legend-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      margin-right: 4px;
+      vertical-align: middle;
+    }
+
+    #drive-drawer {
+      position: fixed;
+      right: 14px;
+      bottom: 14px;
+      padding: 12px;
+      border-radius: 16px;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      z-index: 40;
+    }
+    #drive-drawer.open { display: flex; }
+
+    #joystick-base {
+      position: relative;
+      width: 124px;
+      height: 124px;
+      border-radius: 50%;
+      background: rgba(125, 145, 180, 0.12);
+      border: 1.5px solid rgba(56, 155, 255, 0.45);
+      touch-action: none;
+    }
+    #joystick-knob {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 46px;
+      height: 46px;
+      margin-left: -23px;
+      margin-top: -23px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #85c8ff 0%, #389bff 55%, #1659c7 100%);
+      border: 2px solid rgba(255, 255, 255, 0.88);
+      transform: translate3d(0, 0, 0);
+      pointer-events: none;
+    }
+
+    @media (max-width: 820px) {
+      .app-title { display: none; }
+      #video-pane { width: 44%; min-width: 240px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app-shell">
+    <!-- 顶部栏 -->
+    <header id="top-bar">
+      <div class="bar-group">
+        <span class="app-title">FSD5 // GPU 全息感知台</span>
+        <span class="chip"><span id="ws-dot" class="dot warn"></span><span id="ws-text">连接中</span></span>
+        <span class="chip"><span id="cam-dot" class="dot warn"></span><span id="cam-text">ESP32</span></span>
+        <span class="chip">FPS <b id="fps-val" style="color:var(--cyan)">0.0</b></span>
+        <span class="chip">顶点 <b style="color:var(--accent)">43.2K</b></span>
+      </div>
+
+      <div class="bar-group">
+        <div class="seg-group">
+          <button id="btn-layout-split" class="btn active" type="button">分屏调试</button>
+          <button id="btn-layout-video" class="btn" type="button">画面全屏</button>
+          <button id="btn-layout-3d" class="btn" type="button">3D 全屏</button>
+        </div>
+      </div>
+
+      <div class="bar-group">
+        <a href="/ironman" class="btn solid" style="text-decoration:none;border-color:rgba(56,232,255,0.55);background:linear-gradient(135deg,rgba(255,176,46,0.22),rgba(56,232,255,0.24));color:#7ceeff;font-weight:700;letter-spacing:0.4px;" title="进入 MARK-85 钢铁侠全息头盔 / 第三人称走路模式">🦾 钢铁侠</a>
+        <button id="btn-toggle-tune" class="btn solid active" type="button">调参</button>
+        <button id="btn-theme" class="btn solid" type="button">白昼</button>
+        <button id="btn-drive-drawer" class="btn solid" type="button">控车</button>
+      </div>
+    </header>
+
+    <main id="workspace">
+      <!-- 左侧：实时画面对比与参数调试 -->
+      <section id="video-pane">
+        <div class="pane-toolbar">
+          <div class="seg-group">
+            <button id="btn-src-rgb" class="btn active" type="button">分割 RGB</button>
+            <button id="btn-src-raw" class="btn" type="button">原始画面</button>
+            <button id="btn-src-depth" class="btn" type="button">米制深度</button>
+          </div>
+          <div class="bar-group">
+            <button id="btn-cam-url" class="btn solid" type="button" title="临时切换 ESP32 IP 或域名">换 IP</button>
+            <span class="chip">目标 <b id="obj-val" style="color:var(--cyan)">0</b></span>
+          </div>
+        </div>
+
+        <div id="video-wrap">
+          <img id="main-stream" src="/video_feed" alt="ESP32-S3 Live Stream" />
+          <div id="stream-badge" class="stream-badge">去波纹 RGB + YOLOv8-Seg 像素分割</div>
+        </div>
+
+        <div id="tuning-panel">
+          <div class="tune-item">
+            <div class="tune-head"><span>最远裁切 MaxZ</span><b id="v-maxz">3.50m</b></div>
+            <input id="s-maxz" class="tune-slider" type="range" min="0.50" max="4.50" step="0.05" value="3.50" />
+          </div>
+          <div class="tune-item">
+            <div class="tune-head"><span>断层防拉丝 Cut</span><b id="v-cut">0.14m</b></div>
+            <input id="s-cut" class="tune-slider" type="range" min="0.03" max="0.35" step="0.01" value="0.14" />
+          </div>
+          <div class="tune-item">
+            <div class="tune-head"><span>去波纹强度</span><b id="v-deband">100%</b></div>
+            <input id="s-deband" class="tune-slider" type="range" min="0" max="1.2" step="0.05" value="1.00" />
+          </div>
+          <div class="tune-item">
+            <div class="tune-head"><span>时序稳帧</span><b id="v-smooth">62%</b></div>
+            <input id="s-smooth" class="tune-slider" type="range" min="0" max="0.9" step="0.05" value="0.62" />
+          </div>
+          <div class="tune-item">
+            <div class="tune-head"><span>镜头倾角 Pitch</span><b id="v-pitch">0°</b></div>
+            <input id="s-pitch" class="tune-slider" type="range" min="-35" max="35" step="1" value="0" />
+          </div>
+          <div class="tune-item">
+            <div class="tune-head"><span>深度比例 Scale</span><b id="v-scale">1.00x</b></div>
+            <input id="s-scale" class="tune-slider" type="range" min="0.50" max="2.00" step="0.05" value="1.00" />
+          </div>
+          <div class="tune-actions">
+            <button id="btn-pulse-toggle" class="btn solid active" type="button">雷达脉冲: 开</button>
+            <button id="btn-reset-tune" class="btn solid" type="button">恢复默认</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右侧：全 GPU 定制 GLSL 3D 视口 -->
+      <section id="stage-3d">
+        <div class="stage-overlay-top">
+          <div class="seg-group" style="background: var(--panel-bg); backdrop-filter: blur(14px);">
+            <button id="btn-sh-fsd" class="btn active" type="button">FSD 曜石轮廓</button>
+            <button id="btn-sh-holo" class="btn" type="button">全息激光雷达</button>
+            <button id="btn-sh-real" class="btn" type="button">3D 实景光影</button>
+          </div>
+          <div class="bar-group">
+            <button id="btn-side-view" class="btn solid" type="button">侧视</button>
+            <button id="btn-bev" class="btn solid" type="button">俯瞰</button>
+            <button id="btn-reset-cam" class="btn solid" type="button">回正</button>
+          </div>
+        </div>
+        <div class="stage-overlay-bottom">
+          <span><i class="legend-dot" style="background:#ff666b"></i>行人</span>
+          <span><i class="legend-dot" style="background:#48e5ff"></i>杯/容器</span>
+          <span><i class="legend-dot" style="background:#c37aff"></i>数码设备</span>
+          <span><i class="legend-dot" style="background:#4ae696"></i>其他目标</span>
+          <span style="opacity:0.75">· 单指旋转 3D 视角</span>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 折叠控车抽屉 -->
+  <div id="drive-drawer">
+    <div style="width:100%; display:flex; justify-content:space-between; align-items:center; gap:10px; font-size:12px;">
+      <span id="drive-mode" style="font-weight:700; color:var(--accent);">待命 STANDBY</span>
+      <button id="btn-stop" class="btn danger" type="button" style="padding:3px 8px;">急停</button>
+    </div>
+    <div id="joystick-base"><div id="joystick-knob"></div></div>
+    <div style="font-size:11px; color:var(--text-dim); font-variant-numeric:tabular-nums;">
+      VX <b id="val-vx" style="color:var(--text-main)">+0.00</b> · WZ <b id="val-wz" style="color:var(--text-main)">+0.00</b>
+    </div>
+  </div>
+
+  <script src="/static/vendor/three.min.js"></script>
+  <script>
+    (function () {
+      "use strict";
+
+      ["gesturestart", "gesturechange", "gestureend"].forEach((evt) => {
+        document.addEventListener(evt, (e) => e.preventDefault(), { passive: false });
+      });
+
+      /* =====================================================================
+         1. DOM 与状态
+      ===================================================================== */
+      const stage3d = document.getElementById("stage-3d");
+      const mainStream = document.getElementById("main-stream");
+      const streamBadge = document.getElementById("stream-badge");
+      const tuningPanel = document.getElementById("tuning-panel");
+      const driveDrawer = document.getElementById("drive-drawer");
+
+      const wsDot = document.getElementById("ws-dot");
+      const wsText = document.getElementById("ws-text");
+      const camDot = document.getElementById("cam-dot");
+      const camText = document.getElementById("cam-text");
+      const fpsVal = document.getElementById("fps-val");
+      const objVal = document.getElementById("obj-val");
+      const driveMode = document.getElementById("drive-mode");
+      const valVx = document.getElementById("val-vx");
+      const valWz = document.getElementById("val-wz");
+
+      const btnLayoutSplit = document.getElementById("btn-layout-split");
+      const btnLayoutVideo = document.getElementById("btn-layout-video");
+      const btnLayout3d = document.getElementById("btn-layout-3d");
+      const btnSrcRgb = document.getElementById("btn-src-rgb");
+      const btnSrcRaw = document.getElementById("btn-src-raw");
+      const btnSrcDepth = document.getElementById("btn-src-depth");
+      const btnCamUrl = document.getElementById("btn-cam-url");
+      const btnToggleTune = document.getElementById("btn-toggle-tune");
+      const btnTheme = document.getElementById("btn-theme");
+      const btnDriveDrawer = document.getElementById("btn-drive-drawer");
+
+      const btnShFsd = document.getElementById("btn-sh-fsd");
+      const btnShHolo = document.getElementById("btn-sh-holo");
+      const btnShReal = document.getElementById("btn-sh-real");
+      const btnSideView = document.getElementById("btn-side-view");
+      const btnBev = document.getElementById("btn-bev");
+      const btnResetCam = document.getElementById("btn-reset-cam");
+      const btnPulseToggle = document.getElementById("btn-pulse-toggle");
+      const btnResetTune = document.getElementById("btn-reset-tune");
+      const btnStop = document.getElementById("btn-stop");
+
+      const sMaxZ = document.getElementById("s-maxz");
+      const vMaxZ = document.getElementById("v-maxz");
+      const sCut = document.getElementById("s-cut");
+      const vCut = document.getElementById("v-cut");
+      const sDeband = document.getElementById("s-deband");
+      const vDeband = document.getElementById("v-deband");
+      const sSmooth = document.getElementById("s-smooth");
+      const vSmooth = document.getElementById("v-smooth");
+      const sPitch = document.getElementById("s-pitch");
+      const vPitch = document.getElementById("v-pitch");
+      const sScale = document.getElementById("s-scale");
+      const vScale = document.getElementById("v-scale");
+
+      const joyBase = document.getElementById("joystick-base");
+      const joyKnob = document.getElementById("joystick-knob");
+
+      const state = {
+        theme: "dark",
+        shaderMode: 0, // 0: FSD曜石轮廓, 1: 全息激光雷达, 2: 3D实景光影
+        pulseEnabled: true,
+        maxZ: 3.50,
+        edgeCut: 0.14,
+        vx: 0,
+        wz: 0,
+        orbitYaw: 0.28,
+        orbitPitch: 0.16,
+        orbitDist: 2.05,
+        targetYaw: 0.28,
+        targetPitch: 0.16,
+        targetDist: 2.05,
+      };
+
+      /* =====================================================================
+         2. Three.js 场景 + GPU 纹理初始化
+      ===================================================================== */
+      const W = 240;
+      const H = 180;
+      const HFOV_RAD = THREE.MathUtils.degToRad(65.0);
+      const TAN_H = Math.tan(HFOV_RAD / 2);
+      const TAN_V = TAN_H * (H / W);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x080b11);
+      scene.fog = new THREE.FogExp2(0x080b11, 0.04);
+
+      const camera = new THREE.PerspectiveCamera(46, 1.5, 0.05, 60);
+      const renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: "high-performance",
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      stage3d.appendChild(renderer.domElement);
+
+      function resize3D() {
+        const cw = stage3d.clientWidth;
+        const ch = stage3d.clientHeight;
+        if (cw <= 0 || ch <= 0) return;
+        camera.aspect = cw / ch;
+        camera.updateProjectionMatrix();
+        renderer.setSize(cw, ch, false);
+      }
+      new ResizeObserver(resize3D).observe(stage3d);
+      resize3D();
+
+      // 精致极简参考底盘环 + 相机视锥
+      let gridHelper = new THREE.GridHelper(16, 32, 0x20304a, 0x111927);
+      gridHelper.position.set(0, -0.58, -2.0);
+      gridHelper.material.transparent = true;
+      gridHelper.material.opacity = 0.45;
+      scene.add(gridHelper);
+
+      // 相机光心参考圆环与视锥
+      (function createOriginHud() {
+        const g = new THREE.Group();
+        const fPts = [
+          new THREE.Vector3(0, 0, 0), new THREE.Vector3(-0.16, 0.12, -0.25),
+          new THREE.Vector3(0, 0, 0), new THREE.Vector3(0.16, 0.12, -0.25),
+          new THREE.Vector3(0, 0, 0), new THREE.Vector3(-0.16, -0.12, -0.25),
+          new THREE.Vector3(0, 0, 0), new THREE.Vector3(0.16, -0.12, -0.25),
+          new THREE.Vector3(-0.16, 0.12, -0.25), new THREE.Vector3(0.16, 0.12, -0.25),
+          new THREE.Vector3(0.16, 0.12, -0.25), new THREE.Vector3(0.16, -0.12, -0.25),
+          new THREE.Vector3(0.16, -0.12, -0.25), new THREE.Vector3(-0.16, -0.12, -0.25),
+          new THREE.Vector3(-0.16, -0.12, -0.25), new THREE.Vector3(-0.16, 0.12, -0.25),
+        ];
+        g.add(
+          new THREE.LineSegments(
+            new THREE.BufferGeometry().setFromPoints(fPts),
+            new THREE.LineBasicMaterial({ color: 0x48e5ff, transparent: true, opacity: 0.65 })
+          )
+        );
+        // 距离参考地环 (1m, 2m, 3m)
+        const halfFov = THREE.MathUtils.degToRad(32.5);
+        [1.0, 2.0, 3.0].forEach((d) => {
+          const pts = [];
+          for (let i = 0; i <= 32; i++) {
+            const a = -halfFov + (2 * halfFov * i) / 32;
+            pts.push(new THREE.Vector3(Math.sin(a) * d, -0.57, -Math.cos(a) * d));
+          }
+          g.add(
+            new THREE.Line(
+              new THREE.BufferGeometry().setFromPoints(pts),
+              new THREE.LineBasicMaterial({ color: 0x389bff, transparent: true, opacity: d <= 2 ? 0.35 : 0.18 })
+            )
+          );
+        });
+        scene.add(g);
+      })();
+
+      /* =====================================================================
+         3. 核心：全 GPU 定制 GLSL 电影级着色器 (240x180 = 43,200 顶点，零 CPU 循环！)
+      ===================================================================== */
+      const depthTexBuf = new Uint8Array(W * H * 4);
+      const depthTex = new THREE.DataTexture(depthTexBuf, W, H, THREE.RGBAFormat, THREE.UnsignedByteType);
+      depthTex.minFilter = THREE.NearestFilter;
+      depthTex.magFilter = THREE.NearestFilter;
+      depthTex.generateMipmaps = false;
+      depthTex.flipY = false;
+      depthTex.needsUpdate = true;
+
+      const rgbTexBuf = new Uint8Array((W / 2) * (H / 2) * 4);
+      const rgbTex = new THREE.DataTexture(rgbTexBuf, W / 2, H / 2, THREE.RGBAFormat, THREE.UnsignedByteType);
+      rgbTex.minFilter = THREE.LinearFilter;
+      rgbTex.magFilter = THREE.LinearFilter;
+      rgbTex.generateMipmaps = false;
+      rgbTex.flipY = false;
+      rgbTex.needsUpdate = true;
+
+      const shaderUniforms = {
+        uDepthTex: { value: depthTex },
+        uRgbTex: { value: rgbTex },
+        uTexelSize: { value: new THREE.Vector2(1.0 / W, 1.0 / H) },
+        uTanHV: { value: new THREE.Vector2(TAN_H, TAN_V) },
+        uZNear: { value: 0.18 },
+        uZFar: { value: 4.50 },
+        uPitchRad: { value: 0.0 },
+        uMaxZ: { value: state.maxZ },
+        uEdgeCut: { value: state.edgeCut },
+        uTime: { value: 0.0 },
+        uMode: { value: 0 },         // 0=FSD曜石, 1=全息激光雷达, 2=3D实景
+        uIsLight: { value: 0.0 },
+        uPulseOn: { value: 1.0 },
+        uHasFrame: { value: 0.0 },
+      };
+
+      const vertexShader = `
+        uniform sampler2D uDepthTex;
+        uniform vec2 uTexelSize;
+        uniform vec2 uTanHV;
+        uniform float uZNear;
+        uniform float uZFar;
+        uniform float uPitchRad;
+        uniform float uHasFrame;
+
+        varying vec2 vImgUv;
+        varying vec3 vWorldPos;
+        varying vec3 vNormal;
+        varying float vDepth;
+        varying float vDepthJump;
+        varying float vCavity;
+        varying float vSemRaw;
+        varying float vLuma;
+
+        float sampleDepth(vec2 iuv) {
+          vec4 t = texture2D(uDepthTex, clamp(iuv, vec2(0.002), vec2(0.998)));
+          float d16 = (t.r * 255.0 * 256.0 + t.g * 255.0) / 65535.0;
+          if (d16 < 0.0001) return 0.0;
+          return mix(uZNear, uZFar, d16);
+        }
+
+        vec3 unproject(vec2 iuv, float z) {
+          float xc = (iuv.x - 0.5) * 2.0 * uTanHV.x * z;
+          float yc = (0.5 - iuv.y) * 2.0 * uTanHV.y * z;
+          float c = cos(uPitchRad);
+          float s = sin(uPitchRad);
+          return vec3(xc, yc * c - z * s, -(yc * s + z * c));
+        }
+
+        void main() {
+          vec2 iuv = vec2(uv.x, 1.0 - uv.y);
+          vImgUv = iuv;
+
+          if (uHasFrame < 0.5) {
+            vDepth = 0.0;
+            vDepthJump = 99.0;
+            gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+            return;
+          }
+
+          vec4 centerTex = texture2D(uDepthTex, iuv);
+          float d16 = (centerTex.r * 255.0 * 256.0 + centerTex.g * 255.0) / 65535.0;
+          float zC = d16 < 0.0001 ? 0.0 : mix(uZNear, uZFar, d16);
+
+          float du = uTexelSize.x;
+          float dv = uTexelSize.y;
+          float zL = sampleDepth(iuv - vec2(du, 0.0));
+          float zR = sampleDepth(iuv + vec2(du, 0.0));
+          float zU = sampleDepth(iuv - vec2(0.0, dv));
+          float zD = sampleDepth(iuv + vec2(0.0, dv));
+
+          vec3 pC = unproject(iuv, zC);
+          vec3 pL = unproject(iuv - vec2(du, 0.0), zL);
+          vec3 pR = unproject(iuv + vec2(du, 0.0), zR);
+          vec3 pU = unproject(iuv - vec2(0.0, dv), zU);
+          vec3 pD = unproject(iuv + vec2(0.0, dv), zD);
+
+          vec3 n = cross(pR - pL, pU - pD);
+          float nLen = length(n);
+          vNormal = nLen > 1e-5 ? (n / nLen) : vec3(0.0, 0.0, 1.0);
+
+          // 局部深度断层跳变（给 Fragment Shader 精准防拉丝切割）
+          float j1 = max(abs(zC - zL), abs(zC - zR));
+          float j2 = max(abs(zC - zU), abs(zC - zD));
+          vDepthJump = max(j1, j2);
+
+          // 局部曲率凹槽感 (Cavity / Ridge)
+          float zAvg = 0.25 * (zL + zR + zU + zD);
+          vCavity = clamp((zAvg - zC) * 14.0, -1.0, 1.0);
+
+          vWorldPos = pC;
+          vDepth = zC;
+          vSemRaw = centerTex.b * 255.0;
+          vLuma = centerTex.a;
+
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(pC, 1.0);
+        }
+      `;
+
+      const fragmentShader = `
+        uniform sampler2D uDepthTex;
+        uniform sampler2D uRgbTex;
+        uniform float uZNear;
+        uniform float uMaxZ;
+        uniform float uEdgeCut;
+        uniform float uTime;
+        uniform int uMode;
+        uniform float uIsLight;
+        uniform float uPulseOn;
+
+        varying vec2 vImgUv;
+        varying vec3 vWorldPos;
+        varying vec3 vNormal;
+        varying float vDepth;
+        varying float vDepthJump;
+        varying float vCavity;
+        varying float vSemRaw;
+        varying float vLuma;
+
+        // 抗锯齿矢量级 3D 激光等高/等深线
+        float isoLine(float coord, float stepSize, float thickness) {
+          float q = coord / stepSize;
+          float d = abs(fract(q - 0.5) - 0.5) / max(fwidth(q), 1e-4);
+          return 1.0 - smoothstep(thickness * 0.4, thickness * 1.4, d);
+        }
+
+        vec3 semanticColor(int id) {
+          if (id == 1) return vec3(1.00, 0.38, 0.42); // 行人：珊瑚红金
+          if (id == 2) return vec3(0.24, 0.88, 1.00); // 杯/容器：电光青
+          if (id == 3) return vec3(0.76, 0.46, 1.00); // 数码：霓虹紫
+          if (id == 4) return vec3(0.28, 0.90, 0.58); // 家具/其他：翡翠绿
+          return vec3(0.28, 0.85, 1.00);
+        }
+
+        void main() {
+          // 1) 严格前景裁切与像素级断层切割（彻底告别橡皮膜拉丝）
+          float adaptiveCut = uEdgeCut * (0.62 + 0.38 * vDepth);
+          if (vDepth <= 0.05 || vDepth > uMaxZ || vDepthJump > adaptiveCut) {
+            discard;
+          }
+
+          vec3 N = normalize(vNormal);
+          if (!gl_FrontFacing) N = -N;
+          vec3 V = normalize(cameraPosition - vWorldPos);
+
+          // 实时像素级语义掩码（从 Nearest 纹理直读，绝不被插值糊掉！）
+          float semByte = floor(texture2D(uDepthTex, vImgUv).b * 255.0 + 0.5);
+          bool isSemBorder = semByte >= 128.0;
+          int semId = int(mod(semByte, 16.0));
+          bool hasSem = semId > 0;
+          vec3 semCol = semanticColor(semId);
+
+          // 摄影棚三点光 + 菲涅尔边缘高光 (Fresnel Rim)
+          vec3 L1 = normalize(vec3(0.55, 0.80, 0.65));
+          vec3 L2 = normalize(vec3(-0.70, 0.30, 0.45));
+          float diff1 = max(dot(N, L1), 0.0);
+          float diff2 = max(dot(N, L2), 0.0);
+          vec3 H1 = normalize(L1 + V);
+          float spec = pow(max(dot(N, H1), 0.0), 36.0);
+          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.4);
+
+          // 深度纵深衰减（远景自然融入雾中）
+          float depthRatio = clamp((vDepth - uZNear) / max(0.35, uMaxZ - uZNear), 0.0, 1.0);
+          float fogFactor = smoothstep(0.75, 1.0, depthRatio);
+
+          // 矢量级 3D 等深线 (每 0.22m) 与 高度等高线 (每 0.16m)
+          float lineZ = isoLine(vDepth, 0.22, 1.05);
+          float lineY = isoLine(vWorldPos.y, 0.16, 0.95);
+          float fineZ = isoLine(vDepth, 0.055, 0.75) * 0.25;
+
+          // 周期性动态雷达激光扫描波 (每 3.4 秒扫过一次真实 3D 表面)
+          float pulseDist = mix(uZNear, uMaxZ + 0.35, fract(uTime * 0.29));
+          float pulseWave = uPulseOn * exp(-pow((vDepth - pulseDist) / 0.075, 2.0));
+          float pulseTrail = uPulseOn * smoothstep(pulseDist - 0.38, pulseDist, vDepth) * step(vDepth, pulseDist) * 0.22;
+
+          vec3 col = vec3(0.0);
+          float alpha = 1.0;
+
+          if (uMode == 0) {
+            // ================= 模式 0：FSD 曜石白模 + 菲涅尔 + 激光等深线 =================
+            vec3 baseDark = mix(vec3(0.24, 0.29, 0.38), vec3(0.09, 0.12, 0.18), depthRatio);
+            vec3 baseLight = mix(vec3(0.92, 0.94, 0.98), vec3(0.68, 0.74, 0.84), depthRatio);
+            vec3 base = mix(baseDark, baseLight, uIsLight);
+
+            // 结合曲率凹槽阴影 + 微弱真实明暗，做出电影级雕塑质感
+            float cavityAO = clamp(0.86 + 0.28 * vCavity, 0.55, 1.22);
+            float microTex = mix(0.88, 1.10, vLuma);
+            float lighting = (0.34 + 0.68 * diff1 + 0.28 * diff2) * cavityAO * microTex;
+            col = base * lighting + vec3(0.75, 0.88, 1.0) * spec * (uIsLight > 0.5 ? 0.18 : 0.26);
+
+            // 菲涅尔冷青边缘轮廓光
+            vec3 rimCol = uIsLight > 0.5 ? vec3(0.12, 0.52, 0.96) : vec3(0.32, 0.84, 1.0);
+            col += rimCol * fresnel * (uIsLight > 0.5 ? 0.42 : 0.78);
+
+            // 精细矢量等深线 + 雷达扫描脉冲波
+            float gridGlow = max(lineZ * 0.42, lineY * 0.16) + fineZ * 0.3;
+            col = mix(col, rimCol * 1.15, clamp(gridGlow * 0.55, 0.0, 0.65));
+            col += vec3(0.28, 0.88, 1.0) * (pulseWave * (0.65 + 0.65 * lineZ) + pulseTrail * 0.35);
+
+            // YOLOv8-Seg 像素级语义 3D 高亮与发光外轮廓
+            if (hasSem) {
+              col = mix(col, semCol * (0.45 + 0.65 * diff1), 0.38);
+              col += semCol * fresnel * 0.85;
+              if (isSemBorder) {
+                col = mix(col, semCol * 1.45, 0.88);
+              }
+            }
+          } else if (uMode == 1) {
+            // ================= 模式 1：全息激光雷达 (Odradek Holo) =================
+            vec3 holoCyan = uIsLight > 0.5 ? vec3(0.06, 0.46, 0.95) : vec3(0.22, 0.88, 1.0);
+            vec3 holoBg = uIsLight > 0.5 ? vec3(0.78, 0.84, 0.92) : vec3(0.03, 0.06, 0.11);
+            float contours = clamp(lineZ * 0.95 + lineY * 0.75 + fineZ * 0.5, 0.0, 1.0);
+            float ridge = clamp(vCavity * 0.8, 0.0, 1.0);
+            col = holoBg + holoCyan * (contours * 0.88 + fresnel * 0.95 + ridge * 0.35);
+            col += vec3(0.75, 0.96, 1.0) * pulseWave * (0.95 + contours * 0.8);
+            col += holoCyan * pulseTrail * 0.65;
+
+            if (hasSem) {
+              col = mix(col, semCol * (0.55 + contours * 0.65 + fresnel * 0.9), 0.72);
+              if (isSemBorder) col = semCol * 1.6;
+            }
+            alpha = clamp(0.22 + contours * 0.65 + fresnel * 0.65 + pulseWave * 0.75 + (hasSem ? 0.35 : 0.0), 0.18, 0.98);
+          } else {
+            // ================= 模式 2：3D 实景光影 + 语义光圈 =================
+            vec3 rgb = texture2D(uRgbTex, vImgUv).rgb;
+            float cavityAO = clamp(0.88 + 0.22 * vCavity, 0.65, 1.15);
+            float relight = (0.62 + 0.45 * diff1 + 0.18 * diff2) * cavityAO;
+            col = rgb * relight;
+            col += vec3(0.35, 0.85, 1.0) * fresnel * 0.32;
+            col += vec3(0.28, 0.88, 1.0) * (pulseWave * 0.55 + lineZ * pulseWave * 0.5);
+            if (hasSem) {
+              col = mix(col, semCol, 0.18);
+              col += semCol * fresnel * 0.65;
+              if (isSemBorder) col = mix(col, semCol * 1.4, 0.92);
+            }
+          }
+
+          // 远景柔和边缘淡出
+          vec3 bgCol = uIsLight > 0.5 ? vec3(0.894, 0.914, 0.949) : vec3(0.031, 0.043, 0.067);
+          col = mix(col, bgCol, fogFactor * 0.75);
+          gl_FragColor = vec4(col, alpha * (1.0 - fogFactor * 0.65));
+        }
+      `;
+
+      const planeGeo = new THREE.PlaneGeometry(1, 1, W - 1, H - 1);
+      const gpuSurfaceMat = new THREE.ShaderMaterial({
+        uniforms: shaderUniforms,
+        vertexShader,
+        fragmentShader,
+        side: THREE.DoubleSide,
+        transparent: true,
+        depthWrite: true,
+        extensions: { derivatives: true },
+      });
+      const gpuSurfaceMesh = new THREE.Mesh(planeGeo, gpuSurfaceMat);
+      gpuSurfaceMesh.frustumCulled = false;
+      scene.add(gpuSurfaceMesh);
+
+      /* =====================================================================
+         4. FSD5 二进制包零循环极速直传 GPU 纹理 (< 0.1ms!)
+      ===================================================================== */
+      function ingestFsd5Packet(arrayBuffer) {
+        if (!arrayBuffer || arrayBuffer.byteLength < 20) return;
+        const dv = new DataView(arrayBuffer);
+        if (
+          dv.getUint8(0) !== 70 ||
+          dv.getUint8(1) !== 83 ||
+          dv.getUint8(2) !== 68 ||
+          dv.getUint8(3) !== 53
+        ) {
+          return;
+        }
+        const gw = dv.getUint16(4, true);
+        const gh = dv.getUint16(6, true);
+        if (gw !== W || gh !== H) return;
+
+        const zNear = dv.getFloat32(8, true);
+        const zFar = dv.getFloat32(12, true);
+        const pitchDeg = dv.getFloat32(16, true);
+
+        const tex1Len = W * H * 4;
+        const tex2Len = (W / 2) * (H / 2) * 4;
+        if (arrayBuffer.byteLength < 20 + tex1Len + tex2Len) return;
+
+        depthTexBuf.set(new Uint8Array(arrayBuffer, 20, tex1Len));
+        rgbTexBuf.set(new Uint8Array(arrayBuffer, 20 + tex1Len, tex2Len));
+        depthTex.needsUpdate = true;
+        rgbTex.needsUpdate = true;
+
+        shaderUniforms.uZNear.value = zNear;
+        shaderUniforms.uZFar.value = zFar;
+        shaderUniforms.uPitchRad.value = THREE.MathUtils.degToRad(pitchDeg);
+        shaderUniforms.uHasFrame.value = 1.0;
+      }
+
+      /* =====================================================================
+         5. YOLO 3D 语义锁定光环 + 悬浮标签
+      ===================================================================== */
+      const SEM_HEX = { 1: "#ff666b", 2: "#48e5ff", 3: "#c37aff", 4: "#4ae696" };
+      const SEM_INT = { 1: 0xff666b, 2: 0x48e5ff, 3: 0xc37aff, 4: 0x4ae696 };
+
+      function createTagSprite(text, accentHex) {
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d");
+        const fs = 26;
+        ctx.font = `700 ${fs}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+        canvas.width = Math.max(116, Math.ceil(ctx.measureText(text).width + 34));
+        canvas.height = fs + 20;
+        const r = canvas.height / 2;
+        ctx.fillStyle = "rgba(10, 14, 24, 0.88)";
+        ctx.beginPath();
+        ctx.moveTo(r, 0); ctx.lineTo(canvas.width - r, 0);
+        ctx.arc(canvas.width - r, r, r, -Math.PI / 2, Math.PI / 2);
+        ctx.lineTo(r, canvas.height);
+        ctx.arc(r, r, r, Math.PI / 2, -Math.PI / 2);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = accentHex; ctx.lineWidth = 3; ctx.stroke();
+        ctx.fillStyle = "#f5f9ff";
+        ctx.font = `700 ${fs}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1);
+        const tex = new THREE.CanvasTexture(canvas);
+        const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+        sp.renderOrder = 12;
+        return sp;
+      }
+
+      const trackedYolo = [];
+      function updateYoloOverlays(targets) {
+        const now = performance.now();
+        const unmatched = new Set(trackedYolo.map((_, i) => i));
+        targets.forEach((t) => {
+          const z = Number(t.z) || 1.0;
+          if (z > state.maxZ + 0.35) return;
+          const tx = Number(t.x) || 0;
+          const ty = Number(t.y) || 0;
+          const tz = -z;
+          const sem = Number(t.sem) || 4;
+          const bw = THREE.MathUtils.clamp(Number(t.width) || 0.25, 0.14, 1.1);
+          const bh = THREE.MathUtils.clamp(Number(t.height) || 0.30, 0.14, 1.4);
+
+          let bestIdx = -1, bestD = 1.0;
+          unmatched.forEach((idx) => {
+            const ent = trackedYolo[idx];
+            if (ent.label !== t.label) return;
+            const d = Math.hypot(ent.targetPos.x - tx, ent.targetPos.z - tz);
+            if (d < bestD) { bestD = d; bestIdx = idx; }
+          });
+
+          let ent;
+          if (bestIdx !== -1) {
+            ent = trackedYolo[bestIdx];
+            unmatched.delete(bestIdx);
+          } else {
+            const hexStr = SEM_HEX[sem] || "#48e5ff";
+            const hexInt = SEM_INT[sem] || 0x48e5ff;
+            const root = new THREE.Group();
+
+            // 精致的 3D 底部雷达锁定圆环
+            const ring = new THREE.Mesh(
+              new THREE.RingGeometry(0.42, 0.48, 32),
+              new THREE.MeshBasicMaterial({ color: hexInt, side: THREE.DoubleSide, transparent: true, opacity: 0.78 })
+            );
+            ring.rotation.x = -Math.PI / 2;
+            root.add(ring);
+
+            const sprite = createTagSprite(t.label, hexStr);
+            sprite.scale.set(0.60, 0.19, 1);
+            root.add(sprite);
+
+            root.position.set(tx, ty, tz);
+            scene.add(root);
+            ent = { root, ring, sprite, label: t.label, hexStr, lastText: t.label, targetPos: new THREE.Vector3(), targetRingScale: bw, targetTagY: bh * 0.55, lastSeen: now };
+            trackedYolo.push(ent);
+          }
+
+          ent.targetPos.set(tx, ty, tz);
+          ent.targetRingScale = bw;
+          ent.ring.position.y = -bh * 0.46;
+          ent.sprite.position.y = bh * 0.52 + 0.12;
+          ent.lastSeen = now;
+
+          const labelText = `${t.label} · ${z.toFixed(2)}m`;
+          if (labelText !== ent.lastText) {
+            ent.lastText = labelText;
+            const next = createTagSprite(labelText, ent.hexStr);
+            ent.sprite.material.map.dispose();
+            ent.sprite.material.map = next.material.map;
+            ent.sprite.material.needsUpdate = true;
+          }
+        });
+      }
+
+      /* =====================================================================
+         6. 3D 轨道旋转与缩放交互
+      ===================================================================== */
+      let dragState = null;
+      renderer.domElement.addEventListener("pointerdown", (e) => {
+        dragState = { id: e.pointerId, lx: e.clientX, ly: e.clientY };
+      });
+      renderer.domElement.addEventListener("pointermove", (e) => {
+        if (!dragState || dragState.id !== e.pointerId) return;
+        const dx = e.clientX - dragState.lx;
+        const dy = e.clientY - dragState.ly;
+        dragState.lx = e.clientX;
+        dragState.ly = e.clientY;
+        state.targetYaw = THREE.MathUtils.clamp(state.targetYaw - dx * 0.007, -1.55, 1.55);
+        state.targetPitch = THREE.MathUtils.clamp(state.targetPitch + dy * 0.006, -0.85, 1.35);
+      });
+      renderer.domElement.addEventListener("pointerup", (e) => {
+        if (dragState && dragState.id === e.pointerId) dragState = null;
+      });
+      renderer.domElement.addEventListener("pointercancel", () => { dragState = null; });
+      renderer.domElement.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        state.targetDist = THREE.MathUtils.clamp(state.targetDist + e.deltaY * 0.0025, 0.75, 6.2);
+      }, { passive: false });
+
+      /* =====================================================================
+         7. 着色器主题切换、布局与实时调参
+      ===================================================================== */
+      function setShaderMode(mode) {
+        state.shaderMode = mode;
+        shaderUniforms.uMode.value = mode;
+        gpuSurfaceMat.depthWrite = mode !== 1; // 全息半透明模式关闭深度写入更通透
+        btnShFsd.classList.toggle("active", mode === 0);
+        btnShHolo.classList.toggle("active", mode === 1);
+        btnShReal.classList.toggle("active", mode === 2);
+      }
+      btnShFsd.addEventListener("click", () => setShaderMode(0));
+      btnShHolo.addEventListener("click", () => setShaderMode(1));
+      btnShReal.addEventListener("click", () => setShaderMode(2));
+
+      btnPulseToggle.addEventListener("click", () => {
+        state.pulseEnabled = !state.pulseEnabled;
+        shaderUniforms.uPulseOn.value = state.pulseEnabled ? 1.0 : 0.0;
+        btnPulseToggle.textContent = state.pulseEnabled ? "雷达脉冲: 开" : "雷达脉冲: 关";
+        btnPulseToggle.classList.toggle("active", state.pulseEnabled);
+      });
+
+      btnSideView.addEventListener("click", () => {
+        state.targetYaw = 0.76; state.targetPitch = 0.14; state.targetDist = 2.15;
+      });
+      btnBev.addEventListener("click", () => {
+        state.targetYaw = 0.0; state.targetPitch = 1.28; state.targetDist = 2.75;
+      });
+      btnResetCam.addEventListener("click", () => {
+        state.targetYaw = 0.28; state.targetPitch = 0.16; state.targetDist = 2.05;
+      });
+
+      function setLayout(mode) {
+        document.body.classList.remove("layout-3d", "layout-video");
+        if (mode === "3d") document.body.classList.add("layout-3d");
+        if (mode === "video") document.body.classList.add("layout-video");
+        btnLayoutSplit.classList.toggle("active", mode === "split");
+        btnLayoutVideo.classList.toggle("active", mode === "video");
+        btnLayout3d.classList.toggle("active", mode === "3d");
+        setTimeout(resize3D, 30);
+      }
+      btnLayoutSplit.addEventListener("click", () => setLayout("split"));
+      btnLayoutVideo.addEventListener("click", () => setLayout("video"));
+      btnLayout3d.addEventListener("click", () => setLayout("3d"));
+
+      function setStreamSource(kind) {
+        btnSrcRgb.classList.toggle("active", kind === "rgb");
+        btnSrcRaw.classList.toggle("active", kind === "raw");
+        btnSrcDepth.classList.toggle("active", kind === "depth");
+        if (kind === "raw") {
+          mainStream.src = "/raw_feed";
+          streamBadge.textContent = "ESP32-S3 原始画面（未滤波）";
+        } else if (kind === "depth") {
+          mainStream.src = "/depth_feed";
+          streamBadge.textContent = "Depth Anything V2 Base 米制深度图";
+        } else {
+          mainStream.src = "/video_feed";
+          streamBadge.textContent = "去波纹 RGB + YOLOv8-Seg 像素分割";
+        }
+      }
+      btnSrcRgb.addEventListener("click", () => setStreamSource("rgb"));
+      btnSrcRaw.addEventListener("click", () => setStreamSource("raw"));
+      btnSrcDepth.addEventListener("click", () => setStreamSource("depth"));
+
+      let currentEspUrl = "http://esp32cam.local/stream";
+      btnCamUrl.addEventListener("click", () => {
+        const input = window.prompt("输入 ESP32-S3 的 IP 或完整地址（如 192.168.124.65 或 esp32cam.local）：", currentEspUrl);
+        if (input && input.trim()) sendWS({ type: "set_camera_url", url: input.trim() });
+      });
+
+      btnToggleTune.addEventListener("click", () => {
+        const c = tuningPanel.classList.toggle("collapsed");
+        btnToggleTune.classList.toggle("active", !c);
+      });
+      btnDriveDrawer.addEventListener("click", () => {
+        const o = driveDrawer.classList.toggle("open");
+        btnDriveDrawer.classList.toggle("active", o);
+      });
+
+      btnTheme.addEventListener("click", () => {
+        state.theme = state.theme === "dark" ? "light" : "dark";
+        const isLight = state.theme === "light";
+        document.body.classList.toggle("light-theme", isLight);
+        btnTheme.textContent = isLight ? "暗夜" : "白昼";
+        shaderUniforms.uIsLight.value = isLight ? 1.0 : 0.0;
+        const bgHex = isLight ? 0xe4e9f2 : 0x080b11;
+        scene.background.setHex(bgHex);
+        scene.fog.color.setHex(bgHex);
+        scene.remove(gridHelper);
+        gridHelper = new THREE.GridHelper(16, 32, isLight ? 0xb4c0d4 : 0x20304a, isLight ? 0xcfd7e6 : 0x111927);
+        gridHelper.position.set(0, -0.58, -2.0);
+        gridHelper.material.transparent = true;
+        gridHelper.material.opacity = 0.45;
+        scene.add(gridHelper);
+      });
+
+      // GPU 即时参数（0 延迟生效）
+      sMaxZ.addEventListener("input", () => {
+        state.maxZ = parseFloat(sMaxZ.value);
+        shaderUniforms.uMaxZ.value = state.maxZ;
+        vMaxZ.textContent = `${state.maxZ.toFixed(2)}m`;
+      });
+      sCut.addEventListener("input", () => {
+        state.edgeCut = parseFloat(sCut.value);
+        shaderUniforms.uEdgeCut.value = state.edgeCut;
+        vCut.textContent = `${state.edgeCut.toFixed(2)}m`;
+      });
+
+      // 后端参数
+      function pushBackendCalib() {
+        const payload = {
+          type: "calibrate",
+          deband_strength: parseFloat(sDeband.value),
+          temporal_smooth: parseFloat(sSmooth.value),
+          pitch_deg: parseFloat(sPitch.value),
+          depth_scale: parseFloat(sScale.value),
+        };
+        vDeband.textContent = `${Math.round(payload.deband_strength * 100)}%`;
+        vSmooth.textContent = `${Math.round(payload.temporal_smooth * 100)}%`;
+        vPitch.textContent = `${payload.pitch_deg > 0 ? "+" : ""}${payload.pitch_deg}°`;
+        vScale.textContent = `${payload.depth_scale.toFixed(2)}x`;
+        sendWS(payload);
+      }
+      [sDeband, sSmooth, sPitch, sScale].forEach((el) => el.addEventListener("input", pushBackendCalib));
+
+      btnResetTune.addEventListener("click", () => {
+        sMaxZ.value = "3.50"; state.maxZ = 3.50; shaderUniforms.uMaxZ.value = 3.50; vMaxZ.textContent = "3.50m";
+        sCut.value = "0.14"; state.edgeCut = 0.14; shaderUniforms.uEdgeCut.value = 0.14; vCut.textContent = "0.14m";
+        sDeband.value = "1.00";
+        sSmooth.value = "0.65";
+        sPitch.value = "0";
+        sScale.value = "1.00";
+        pushBackendCalib();
+      });
+
+      /* =====================================================================
+         8. 折叠控车摇杆
+      ===================================================================== */
+      let joyId = null, lastJoySend = 0;
+      function setJoy(nx, ny) {
+        const maxR = (joyBase.clientWidth - joyKnob.clientWidth) / 2;
+        joyKnob.style.transform = `translate3d(${(nx * maxR).toFixed(1)}px, ${(ny * maxR).toFixed(1)}px, 0)`;
+        state.vx = Math.abs(-ny) < 0.04 ? 0 : -ny;
+        state.wz = Math.abs(-nx) < 0.04 ? 0 : -nx;
+        valVx.textContent = (state.vx >= 0 ? "+" : "") + state.vx.toFixed(2);
+        valWz.textContent = (state.wz >= 0 ? "+" : "") + state.wz.toFixed(2);
+        const now = performance.now();
+        if (now - lastJoySend >= 50 || (state.vx === 0 && state.wz === 0)) {
+          lastJoySend = now;
+          sendWS({ type: "joystick", vx: Number(state.vx.toFixed(3)), wz: Number(state.wz.toFixed(3)) });
+        }
+      }
+      function moveJoy(cx, cy) {
+        const rect = joyBase.getBoundingClientRect();
+        const maxR = rect.width / 2 - joyKnob.clientWidth / 2;
+        let dx = cx - (rect.left + rect.width / 2), dy = cy - (rect.top + rect.height / 2);
+        const d = Math.hypot(dx, dy);
+        if (d > maxR && d > 0) { dx = (dx / d) * maxR; dy = (dy / d) * maxR; }
+        setJoy(dx / maxR, dy / maxR);
+      }
+      joyBase.addEventListener("pointerdown", (e) => {
+        e.preventDefault(); e.stopPropagation();
+        joyId = e.pointerId;
+        try { joyBase.setPointerCapture(e.pointerId); } catch (_) {}
+        moveJoy(e.clientX, e.clientY);
+      });
+      joyBase.addEventListener("pointermove", (e) => {
+        if (joyId !== e.pointerId) return;
+        e.preventDefault(); moveJoy(e.clientX, e.clientY);
+      });
+      function endJoy(e) { if (joyId === e.pointerId) { joyId = null; setJoy(0, 0); } }
+      joyBase.addEventListener("pointerup", endJoy);
+      joyBase.addEventListener("pointercancel", endJoy);
+      btnStop.addEventListener("click", () => { setJoy(0, 0); sendWS({ type: "stop" }); });
+
+      /* =====================================================================
+         9. WebSocket 双向连接
+      ===================================================================== */
+      let ws = null, reconnectTimer = null;
+      function sendWS(obj) {
+        if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+      }
+      function connectWS() {
+        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+        ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+        ws.binaryType = "arraybuffer";
+        ws.onopen = () => { wsDot.className = "dot ok"; wsText.textContent = "已连接"; };
+        ws.onmessage = (event) => {
+          if (event.data instanceof ArrayBuffer) {
+            ingestFsd5Packet(event.data);
+            return;
+          }
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === "perception") {
+              fpsVal.textContent = Number(msg.fps || 0).toFixed(1);
+              objVal.textContent = String((msg.targets || []).length);
+              camDot.className = msg.camera_connected ? "dot ok" : "dot warn";
+              camText.textContent = msg.camera_connected ? "ESP32 在线" : "模拟待机";
+              if (msg.esp32_url) currentEspUrl = msg.esp32_url;
+              driveMode.textContent = msg.mode || "STANDBY";
+              updateYoloOverlays(msg.targets || []);
+            }
+          } catch (_) {}
+        };
+        ws.onclose = () => {
+          wsDot.className = "dot err"; wsText.textContent = "重连中";
+          clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(connectWS, 1500);
+        };
+        ws.onerror = () => { try { ws.close(); } catch (_) {} };
+      }
+      connectWS();
+
+      /* =====================================================================
+         10. 60fps 主循环（平滑相机轨道 + 实时雷达脉冲波）
+      ===================================================================== */
+      const clock = new THREE.Clock();
+      const lookAnchor = new THREE.Vector3(0, 0.0, -1.05);
+
+      function animate() {
+        requestAnimationFrame(animate);
+        const dt = Math.min(clock.getDelta(), 0.1);
+        const elapsed = clock.getElapsedTime();
+        shaderUniforms.uTime.value = elapsed;
+
+        const damp = Math.min(1, dt * 8.5);
+        state.orbitYaw = THREE.MathUtils.lerp(state.orbitYaw, state.targetYaw, damp);
+        state.orbitPitch = THREE.MathUtils.lerp(state.orbitPitch, state.targetPitch, damp);
+        state.orbitDist = THREE.MathUtils.lerp(state.orbitDist, state.targetDist, damp);
+
+        const horiz = Math.cos(state.orbitPitch) * state.orbitDist;
+        camera.position.set(
+          lookAnchor.x + Math.sin(state.orbitYaw) * horiz,
+          lookAnchor.y + Math.sin(state.orbitPitch) * state.orbitDist,
+          lookAnchor.z + Math.cos(state.orbitYaw) * horiz
+        );
+        camera.lookAt(lookAnchor);
+
+        const now = performance.now();
+        for (let i = trackedYolo.length - 1; i >= 0; i--) {
+          const ent = trackedYolo[i];
+          if (now - ent.lastSeen > 450) {
+            scene.remove(ent.root);
+            ent.sprite.material.map.dispose();
+            trackedYolo.splice(i, 1);
+            continue;
+          }
+          const lf = Math.min(1, dt * 10.0);
+          ent.root.position.lerp(ent.targetPos, lf);
+          const pulse = 1.0 + 0.08 * Math.sin(elapsed * 4.5 + i);
+          ent.ring.scale.setScalar(ent.targetRingScale * pulse);
+        }
+
+        renderer.render(scene, camera);
+      }
+      animate();
+    })();
+  </script>
+</body>
+</html>

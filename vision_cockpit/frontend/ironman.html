@@ -1,0 +1,1416 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>MARK-85 // J.A.R.V.I.S. 钢铁侠面甲系统</title>
+  <style>
+    :root {
+      --cyan: #42e8ff;
+      --cyan-dim: rgba(66, 232, 255, 0.35);
+      --gold: #ffba42;
+      --red: #ff3b52;
+      --bg: #02060c;
+      --panel: rgba(5, 16, 28, 0.72);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: #dff8ff;
+      font-family: "SF Pro Display", "Segoe UI", "Orbitron", "PingFang SC", "Microsoft YaHei", monospace, sans-serif;
+      touch-action: manipulation;
+    }
+
+    /* 保持 MJPEG 在所有浏览器（含 iOS Safari）持续解码，不隐藏为 display:none */
+    #cam-feed {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 2px;
+      height: 2px;
+      opacity: 0.01;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    /* 主全息 3D 层（单屏模式右下角小雷达 / HOLO3D 模式全屏） */
+    #holo3d-wrap {
+      position: fixed;
+      right: 18px;
+      bottom: 74px;
+      width: 230px;
+      height: 158px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid rgba(66, 232, 255, 0.45);
+      background: rgba(2, 10, 20, 0.76);
+      box-shadow: 0 0 22px rgba(66, 232, 255, 0.2), inset 0 0 18px rgba(66, 232, 255, 0.14);
+      z-index: 12;
+      transition: all 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: auto;
+    }
+
+    #holo3d-wrap.fullscreen-3d {
+      right: 0;
+      bottom: 0;
+      width: 100vw;
+      height: 100vh;
+      border-radius: 0;
+      border: none;
+      box-shadow: none;
+      background: #02060c;
+      z-index: 4;
+    }
+
+    #holo3d-wrap.blend-3d {
+      right: 0;
+      bottom: 0;
+      width: 100vw;
+      height: 100vh;
+      border-radius: 0;
+      border: none;
+      box-shadow: none;
+      background: transparent;
+      mix-blend-mode: screen;
+      opacity: 0.72;
+      z-index: 7;
+      pointer-events: none;
+    }
+
+    #holo3d-wrap.hidden {
+      opacity: 0;
+      pointer-events: none;
+      transform: scale(0.92);
+    }
+
+    #holo3d-tag {
+      position: absolute;
+      left: 8px;
+      top: 6px;
+      font-size: 10px;
+      letter-spacing: 1px;
+      color: #6df0ff;
+      text-shadow: 0 0 8px rgba(66, 232, 255, 0.8);
+      pointer-events: none;
+      z-index: 3;
+    }
+    #holo3d-wrap.fullscreen-3d #holo3d-tag,
+    #holo3d-wrap.blend-3d #holo3d-tag {
+      display: none;
+    }
+
+    /* 主 60fps 合成画面 + J.A.R.V.I.S. 矢量 HUD 画布 */
+    #visor-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 8;
+      display: block;
+      cursor: pointer;
+    }
+
+    /* 顶部极简返回/状态胶囊（跟随自动隐藏） */
+    #top-hud-bar {
+      position: fixed;
+      top: max(10px, env(safe-area-inset-top));
+      left: 14px;
+      right: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 25;
+      pointer-events: none;
+      transition: opacity 0.35s ease, transform 0.35s ease;
+    }
+
+    #top-hud-bar.auto-hidden {
+      opacity: 0;
+      transform: translateY(-14px);
+    }
+
+    .hud-pill {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--panel);
+      border: 1px solid rgba(66, 232, 255, 0.42);
+      color: #c9f7ff;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.6px;
+      text-decoration: none;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      box-shadow: 0 0 16px rgba(66, 232, 255, 0.16);
+      cursor: pointer;
+    }
+
+    .hud-pill:hover {
+      border-color: var(--cyan);
+      color: #ffffff;
+    }
+
+    .hud-pill.gold {
+      border-color: rgba(255, 186, 66, 0.55);
+      color: #ffd588;
+      box-shadow: 0 0 16px rgba(255, 186, 66, 0.18);
+    }
+
+    /* 底部悬浮控制条（无操作 4 秒自动收起，纸箱子里零遮挡） */
+    #control-dock {
+      position: fixed;
+      left: 50%;
+      bottom: max(12px, env(safe-area-inset-bottom));
+      transform: translateX(-50%);
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 6px;
+      max-width: calc(100vw - 20px);
+      overflow-x: auto;
+      padding: 7px 10px;
+      border-radius: 999px;
+      background: rgba(4, 14, 26, 0.82);
+      border: 1px solid rgba(66, 232, 255, 0.45);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      box-shadow: 0 6px 30px rgba(0, 0, 0, 0.65), 0 0 22px rgba(66, 232, 255, 0.18);
+      z-index: 30;
+      transition: opacity 0.35s ease, transform 0.35s ease;
+    }
+
+    #control-dock::-webkit-scrollbar { display: none; }
+
+    #control-dock.auto-hidden {
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, 24px);
+    }
+
+    .dock-sep {
+      width: 1px;
+      height: 18px;
+      background: rgba(66, 232, 255, 0.25);
+      flex-shrink: 0;
+    }
+
+    .dock-btn {
+      flex-shrink: 0;
+      border: 1px solid rgba(66, 232, 255, 0.26);
+      background: rgba(66, 232, 255, 0.08);
+      color: #bfefff;
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.3px;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .dock-btn:hover {
+      border-color: var(--cyan);
+      color: #ffffff;
+      background: rgba(66, 232, 255, 0.2);
+    }
+
+    .dock-btn.active {
+      background: linear-gradient(135deg, rgba(66, 232, 255, 0.35), rgba(255, 186, 66, 0.24));
+      border-color: #7df2ff;
+      color: #ffffff;
+      box-shadow: 0 0 12px rgba(66, 232, 255, 0.45);
+    }
+
+    .dock-btn.warn-active {
+      background: rgba(255, 186, 66, 0.28);
+      border-color: var(--gold);
+      color: #ffe3a8;
+      box-shadow: 0 0 12px rgba(255, 186, 66, 0.38);
+    }
+
+    /* 首次点击唤醒音效 & 战甲启动浮层（轻点任意处瞬间启动） */
+    #boot-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: radial-gradient(circle at center, rgba(10, 32, 56, 0.88) 0%, rgba(2, 6, 12, 0.96) 72%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      cursor: pointer;
+      transition: opacity 0.45s ease;
+    }
+
+    #boot-splash.dismissed {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .reactor-core {
+      width: 112px;
+      height: 112px;
+      border-radius: 50%;
+      border: 3px solid var(--cyan);
+      box-shadow: 0 0 38px rgba(66, 232, 255, 0.75), inset 0 0 28px rgba(66, 232, 255, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      animation: reactorPulse 2.1s ease-in-out infinite;
+    }
+
+    .reactor-core::before {
+      content: "";
+      width: 68px;
+      height: 68px;
+      border-radius: 50%;
+      border: 2px dashed rgba(255, 186, 66, 0.85);
+      animation: spinSlow 8s linear infinite;
+    }
+
+    .reactor-core::after {
+      content: "";
+      position: absolute;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #ffffff 0%, #7df2ff 55%, rgba(66, 232, 255, 0) 100%);
+      box-shadow: 0 0 24px #7df2ff;
+    }
+
+    @keyframes reactorPulse {
+      0%, 100% { transform: scale(1); box-shadow: 0 0 32px rgba(66, 232, 255, 0.65), inset 0 0 24px rgba(66, 232, 255, 0.55); }
+      50% { transform: scale(1.06); box-shadow: 0 0 54px rgba(66, 232, 255, 0.95), inset 0 0 34px rgba(66, 232, 255, 0.85); }
+    }
+    @keyframes spinSlow {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    .boot-title {
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: 3.5px;
+      color: #a6f6ff;
+      text-shadow: 0 0 18px rgba(66, 232, 255, 0.8);
+      text-align: center;
+    }
+
+    .boot-sub {
+      font-size: 13px;
+      color: #ffd588;
+      letter-spacing: 1.4px;
+      text-align: center;
+      opacity: 0.9;
+      padding: 0 20px;
+    }
+
+    .boot-hint {
+      margin-top: 6px;
+      padding: 9px 22px;
+      border-radius: 999px;
+      border: 1px solid var(--cyan);
+      background: rgba(66, 232, 255, 0.16);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 1.5px;
+      box-shadow: 0 0 20px rgba(66, 232, 255, 0.35);
+    }
+
+    @media (max-width: 720px) {
+      #holo3d-wrap {
+        width: 146px;
+        height: 102px;
+        right: 10px;
+        bottom: 66px;
+      }
+      .dock-btn { padding: 5px 9px; font-size: 11px; }
+      .hud-pill { padding: 5px 10px; font-size: 11px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- 后台持续拉流纯净去波纹画面（由 Canvas 60fps 同步绘制到单屏或 VR 双眼） -->
+  <img id="cam-feed" src="/clean_feed" alt="ESP32-S3 Clean Feed" />
+
+  <!-- GPU FSD5 3D 全息扫描层（支持小雷达 / 全屏 3D / 混合透视） -->
+  <div id="holo3d-wrap">
+    <div id="holo3d-tag">LIDAR 3D // FSD5</div>
+  </div>
+
+  <!-- 60fps 钢铁侠 J.A.R.V.I.S. 视觉合成与矢量 HUD 画布 -->
+  <canvas id="visor-canvas"></canvas>
+
+  <!-- 顶部悬浮条 -->
+  <div id="top-hud-bar">
+    <a class="hud-pill" href="/">← 中控台</a>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <button id="btn-cam-ip" class="hud-pill" type="button" title="切换 ESP32 图传地址">📡 换 IP</button>
+      <button id="btn-replay-boot" class="hud-pill gold" type="button">⚡ 重启面甲</button>
+    </div>
+  </div>
+
+  <!-- 底部悬浮控制条（无操作自动隐藏，轻点画面随时唤出） -->
+  <div id="control-dock">
+    <button id="btn-mode-ar" class="dock-btn active" type="button">AR 战甲</button>
+    <button id="btn-mode-holo" class="dock-btn" type="button">3D 全息</button>
+    <button id="btn-mode-blend" class="dock-btn" type="button">混合透视</button>
+    <span class="dock-sep"></span>
+    <button id="btn-vr" class="dock-btn" type="button">VR 双眼</button>
+    <button id="btn-rot" class="dock-btn" type="button">旋转 0°</button>
+    <button id="btn-mirror" class="dock-btn" type="button">镜像关</button>
+    <button id="btn-zoom" class="dock-btn" type="button">缩放 1.0×</button>
+    <span class="dock-sep"></span>
+    <button id="btn-radar" class="dock-btn active" type="button">3D雷达</button>
+    <button id="btn-gyro" class="dock-btn" type="button">陀螺仪</button>
+    <button id="btn-audio" class="dock-btn active" type="button">音效开</button>
+    <button id="btn-fs" class="dock-btn" type="button">全屏</button>
+  </div>
+
+  <!-- 反应堆开机唤醒层（点击即同时解锁手机音效、全屏常亮并播放战甲自检） -->
+  <div id="boot-splash">
+    <div class="reactor-core"></div>
+    <div class="boot-title">STARK INDUSTRIES // MARK-85</div>
+    <div class="boot-sub">J.A.R.V.I.S. 第三人称光学面甲 &amp; 3D 实时防撞系统</div>
+    <div class="boot-hint">点击启动面甲（解锁战甲音效）</div>
+  </div>
+
+  <script src="/static/vendor/three.min.js"></script>
+  <script>
+    (() => {
+      /* =====================================================================
+         1. 核心状态与 DOM 引用
+      ===================================================================== */
+      const camImg = document.getElementById("cam-feed");
+      const visorCanvas = document.getElementById("visor-canvas");
+      const ctx = visorCanvas.getContext("2d");
+      const holoWrap = document.getElementById("holo3d-wrap");
+      const topBar = document.getElementById("top-hud-bar");
+      const dock = document.getElementById("control-dock");
+      const bootSplash = document.getElementById("boot-splash");
+
+      const state = {
+        viewMode: "ar",       // 'ar' | 'holo' | 'blend'
+        vrSplit: false,       // 单屏头盔 vs Cardboard VR 双眼分屏
+        rotDeg: 0,            // 0 | 90 | 180 | 270
+        mirror: false,        // 第三人称水平镜像
+        zoomIdx: 0,
+        zoomLevels: [1.0, 1.25, 1.5],
+        showMiniRadar: true,
+        audioOn: true,
+        gyroOn: false,
+
+        // 实时感知数据（来自 /ws）
+        wsConnected: false,
+        camConnected: false,
+        esp32Url: "",
+        fps: 0,
+        device: "cuda:0",
+        centerMinZ: 3.5,
+        smoothMinZ: 3.5,
+        targets: [],
+        lastTargetIds: new Set(),
+
+        // 陀螺仪姿态（弧度/角度）
+        rollRad: 0,
+        pitchDeg: 0,
+        headingDeg: 0,
+        targetRollRad: 0,
+        targetPitchDeg: 0,
+        targetHeadingDeg: 0,
+
+        // 开机扫描动画计时器（0~1.8s）
+        bootStartMs: performance.now(),
+        bootActive: true,
+        lastAlertBeepMs: 0,
+        dockTimer: null,
+        dockVisible: true,
+        wakeLock: null,
+      };
+
+      /* =====================================================================
+         2. Web Audio API 零依赖合成 J.A.R.V.I.S. 战甲音效
+      ===================================================================== */
+      let audioCtx = null;
+      function ensureAudio() {
+        if (!state.audioOn) return null;
+        if (!audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) audioCtx = new AC();
+        }
+        if (audioCtx && audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+      }
+
+      function playBootSound() {
+        const ac = ensureAudio();
+        if (!ac) return;
+        const now = ac.currentTime;
+        // 反应堆低频充能爬升
+        const osc1 = ac.createOscillator();
+        const g1 = ac.createGain();
+        osc1.type = "sine";
+        osc1.frequency.setValueAtTime(95, now);
+        osc1.frequency.exponentialRampToValueAtTime(520, now + 0.65);
+        osc1.frequency.exponentialRampToValueAtTime(240, now + 1.15);
+        g1.gain.setValueAtTime(0.001, now);
+        g1.gain.linearRampToValueAtTime(0.14, now + 0.18);
+        g1.gain.exponentialRampToValueAtTime(0.001, now + 1.25);
+        osc1.connect(g1).connect(ac.destination);
+        osc1.start(now);
+        osc1.stop(now + 1.28);
+
+        // 三段高频系统自检滴声
+        [0.25, 0.52, 0.78].forEach((offset, idx) => {
+          const o = ac.createOscillator();
+          const g = ac.createGain();
+          o.type = "triangle";
+          o.frequency.setValueAtTime(980 + idx * 260, now + offset);
+          g.gain.setValueAtTime(0.001, now + offset);
+          g.gain.linearRampToValueAtTime(0.06, now + offset + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.12);
+          o.connect(g).connect(ac.destination);
+          o.start(now + offset);
+          o.stop(now + offset + 0.14);
+        });
+      }
+
+      function playLockChirp() {
+        const ac = ensureAudio();
+        if (!ac) return;
+        const now = ac.currentTime;
+        const o = ac.createOscillator();
+        const g = ac.createGain();
+        o.type = "sine";
+        o.frequency.setValueAtTime(1480, now);
+        o.frequency.exponentialRampToValueAtTime(2150, now + 0.07);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.035, now + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+        o.connect(g).connect(ac.destination);
+        o.start(now);
+        o.stop(now + 0.1);
+      }
+
+      function playProximityBeep() {
+        const ac = ensureAudio();
+        if (!ac) return;
+        const now = ac.currentTime;
+        const o = ac.createOscillator();
+        const g = ac.createGain();
+        o.type = "sawtooth";
+        o.frequency.setValueAtTime(660, now);
+        o.frequency.setValueAtTime(880, now + 0.06);
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.045, now + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+        o.connect(g).connect(ac.destination);
+        o.start(now);
+        o.stop(now + 0.15);
+      }
+
+      /* =====================================================================
+         3. 手机屏幕常亮 & 全屏 & 陀螺仪接入
+      ===================================================================== */
+      async function requestWakeLock() {
+        try {
+          if ("wakeLock" in navigator) {
+            state.wakeLock = await navigator.wakeLock.request("screen");
+          }
+        } catch (_) {}
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") requestWakeLock();
+      });
+
+      function onDeviceOrientation(ev) {
+        if (!state.gyroOn) return;
+        const alpha = typeof ev.alpha === "number" ? ev.alpha : 0;
+        const beta = typeof ev.beta === "number" ? ev.beta : 0;
+        const gamma = typeof ev.gamma === "number" ? ev.gamma : 0;
+        const isLandscape = window.innerWidth > window.innerHeight;
+        if (isLandscape) {
+          // 横屏装入纸箱：beta 控制左右翻滚，gamma 控制上下俯仰
+          state.targetRollRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(beta, -35, 35));
+          const pitchRaw = gamma < 0 ? (90 + gamma) : (gamma - 90);
+          state.targetPitchDeg = THREE.MathUtils.clamp(pitchRaw, -35, 35);
+        } else {
+          state.targetRollRad = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(gamma, -35, 35));
+          state.targetPitchDeg = THREE.MathUtils.clamp(beta - 70, -35, 35);
+        }
+        state.targetHeadingDeg = (360 - alpha) % 360;
+      }
+
+      async function toggleGyro() {
+        if (state.gyroOn) {
+          state.gyroOn = false;
+          window.removeEventListener("deviceorientation", onDeviceOrientation);
+          syncUI();
+          return;
+        }
+        try {
+          if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+            const perm = await DeviceOrientationEvent.requestPermission();
+            if (perm !== "granted") {
+              alert("iOS 需要 HTTPS 或授权才能开启陀螺仪，将继续使用平滑模拟地平线。");
+              return;
+            }
+          }
+          window.addEventListener("deviceorientation", onDeviceOrientation);
+          state.gyroOn = true;
+        } catch (_) {
+          state.gyroOn = false;
+        }
+        syncUI();
+      }
+
+      /* =====================================================================
+         4. GPU FSD5 3D 全息扫描渲染器（复刻电影级着色器 + 钢铁侠青金全息色调）
+      ===================================================================== */
+      const W = 240, H = 180;
+      const TAN_H = Math.tan(THREE.MathUtils.degToRad(65.0 * 0.5));
+      const TAN_V = TAN_H * (H / W);
+
+      const renderer3D = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+      renderer3D.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer3D.setClearColor(0x02060c, 0);
+      holoWrap.appendChild(renderer3D.domElement);
+
+      const scene3D = new THREE.Scene();
+      const camera3D = new THREE.PerspectiveCamera(56, 1.45, 0.05, 30);
+      camera3D.position.set(0.0, 0.14, 0.28);
+      camera3D.lookAt(0, -0.02, -1.6);
+
+      const gridHelper = new THREE.GridHelper(6.0, 18, 0x22a8d8, 0x0b3650);
+      gridHelper.position.set(0, -0.58, -1.8);
+      scene3D.add(gridHelper);
+
+      const depthTexBuf = new Uint8Array(W * H * 4);
+      const depthTex = new THREE.DataTexture(depthTexBuf, W, H, THREE.RGBAFormat, THREE.UnsignedByteType);
+      depthTex.minFilter = THREE.NearestFilter;
+      depthTex.magFilter = THREE.NearestFilter;
+      depthTex.generateMipmaps = false;
+      depthTex.flipY = false;
+      depthTex.needsUpdate = true;
+
+      const rgbTexBuf = new Uint8Array((W / 2) * (H / 2) * 4);
+      const rgbTex = new THREE.DataTexture(rgbTexBuf, W / 2, H / 2, THREE.RGBAFormat, THREE.UnsignedByteType);
+      rgbTex.minFilter = THREE.LinearFilter;
+      rgbTex.magFilter = THREE.LinearFilter;
+      rgbTex.generateMipmaps = false;
+      rgbTex.flipY = false;
+      rgbTex.needsUpdate = true;
+
+      const uniforms3D = {
+        uDepthTex: { value: depthTex },
+        uRgbTex: { value: rgbTex },
+        uTexelSize: { value: new THREE.Vector2(1.0 / W, 1.0 / H) },
+        uTanHV: { value: new THREE.Vector2(TAN_H, TAN_V) },
+        uZNear: { value: 0.18 },
+        uZFar: { value: 4.50 },
+        uPitchRad: { value: 0.0 },
+        uMaxZ: { value: 3.40 },
+        uEdgeCut: { value: 0.15 },
+        uTime: { value: 0.0 },
+        uHasFrame: { value: 0.0 },
+        uDanger: { value: 0.0 },
+      };
+
+      const vShader3D = `
+        uniform sampler2D uDepthTex;
+        uniform vec2 uTexelSize;
+        uniform vec2 uTanHV;
+        uniform float uZNear;
+        uniform float uZFar;
+        uniform float uPitchRad;
+        uniform float uHasFrame;
+
+        varying vec2 vImgUv;
+        varying vec3 vWorldPos;
+        varying vec3 vNormal;
+        varying float vDepth;
+        varying float vDepthJump;
+
+        float sampleDepth(vec2 iuv) {
+          vec4 t = texture2D(uDepthTex, clamp(iuv, vec2(0.002), vec2(0.998)));
+          float d16 = (t.r * 255.0 * 256.0 + t.g * 255.0) / 65535.0;
+          if (d16 < 0.0001) return 0.0;
+          return mix(uZNear, uZFar, d16);
+        }
+
+        vec3 unproject(vec2 iuv, float z) {
+          float xc = (iuv.x - 0.5) * 2.0 * uTanHV.x * z;
+          float yc = (0.5 - iuv.y) * 2.0 * uTanHV.y * z;
+          float c = cos(uPitchRad);
+          float s = sin(uPitchRad);
+          return vec3(xc, yc * c - z * s, -(yc * s + z * c));
+        }
+
+        void main() {
+          vec2 iuv = vec2(uv.x, 1.0 - uv.y);
+          vImgUv = iuv;
+          if (uHasFrame < 0.5) {
+            vDepth = 0.0;
+            vDepthJump = 99.0;
+            gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+            return;
+          }
+          vec4 centerTex = texture2D(uDepthTex, iuv);
+          float d16 = (centerTex.r * 255.0 * 256.0 + centerTex.g * 255.0) / 65535.0;
+          float zC = d16 < 0.0001 ? 0.0 : mix(uZNear, uZFar, d16);
+          float du = uTexelSize.x, dv = uTexelSize.y;
+          float zL = sampleDepth(iuv - vec2(du, 0.0));
+          float zR = sampleDepth(iuv + vec2(du, 0.0));
+          float zU = sampleDepth(iuv - vec2(0.0, dv));
+          float zD = sampleDepth(iuv + vec2(0.0, dv));
+
+          vec3 pC = unproject(iuv, zC);
+          vec3 pL = unproject(iuv - vec2(du, 0.0), zL);
+          vec3 pR = unproject(iuv + vec2(du, 0.0), zR);
+          vec3 pU = unproject(iuv - vec2(0.0, dv), zU);
+          vec3 pD = unproject(iuv + vec2(0.0, dv), zD);
+          vec3 n = cross(pR - pL, pU - pD);
+          float nLen = length(n);
+          vNormal = nLen > 1e-5 ? (n / nLen) : vec3(0.0, 0.0, 1.0);
+          vDepthJump = max(max(abs(zC - zL), abs(zC - zR)), max(abs(zC - zU), abs(zC - zD)));
+          vWorldPos = pC;
+          vDepth = zC;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(pC, 1.0);
+        }
+      `;
+
+      const fShader3D = `
+        uniform sampler2D uDepthTex;
+        uniform sampler2D uRgbTex;
+        uniform float uZNear;
+        uniform float uMaxZ;
+        uniform float uEdgeCut;
+        uniform float uTime;
+        uniform float uDanger;
+
+        varying vec2 vImgUv;
+        varying vec3 vWorldPos;
+        varying vec3 vNormal;
+        varying float vDepth;
+        varying float vDepthJump;
+
+        float isoLine(float coord, float stepSize, float thickness) {
+          float q = coord / stepSize;
+          float d = abs(fract(q - 0.5) - 0.5) / max(fwidth(q), 1e-4);
+          return 1.0 - smoothstep(thickness * 0.4, thickness * 1.4, d);
+        }
+
+        void main() {
+          float adaptiveCut = uEdgeCut * (0.62 + 0.38 * vDepth);
+          if (vDepth <= 0.05 || vDepth > uMaxZ || vDepthJump > adaptiveCut) {
+            discard;
+          }
+          vec3 N = normalize(vNormal);
+          if (!gl_FrontFacing) N = -N;
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.1);
+
+          float semByte = floor(texture2D(uDepthTex, vImgUv).b * 255.0 + 0.5);
+          bool isSemBorder = semByte >= 128.0;
+          int semId = int(mod(semByte, 16.0));
+
+          float depthRatio = clamp((vDepth - uZNear) / max(0.35, uMaxZ - uZNear), 0.0, 1.0);
+          float fog = smoothstep(0.75, 1.0, depthRatio);
+
+          float lineZ = isoLine(vDepth, 0.18, 1.15);
+          float lineY = isoLine(vWorldPos.y, 0.14, 0.95);
+          float pulseDist = mix(uZNear, uMaxZ + 0.3, fract(uTime * 0.34));
+          float pulse = exp(-pow((vDepth - pulseDist) / 0.075, 2.0));
+
+          // Mark-85 专属青金全息反应堆配色
+          vec3 starkCyan = vec3(0.18, 0.88, 1.00);
+          vec3 starkGold = vec3(1.00, 0.72, 0.24);
+          vec3 starkRed  = vec3(1.00, 0.24, 0.32);
+
+          vec3 accent = mix(starkCyan, starkRed, uDanger * 0.75);
+          vec3 baseCol = mix(vec3(0.05, 0.24, 0.38), vec3(0.01, 0.06, 0.14), depthRatio);
+          vec3 col = baseCol + accent * (fresnel * 0.85 + lineZ * 0.55 + lineY * 0.30);
+          col += mix(starkCyan, starkGold, 0.45) * pulse * 0.95;
+
+          // 行人/目标金色高能高亮描边
+          if (semId == 1) {
+            col = mix(col, starkGold, 0.38);
+            if (isSemBorder) col = vec3(1.0, 0.88, 0.45) * 1.35;
+          } else if (semId > 1) {
+            col = mix(col, starkCyan, 0.32);
+            if (isSemBorder) col = vec3(0.55, 0.98, 1.0) * 1.3;
+          }
+
+          float alpha = clamp((0.42 + fresnel * 0.5 + lineZ * 0.45 + pulse * 0.4) * (1.0 - fog), 0.0, 0.96);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `;
+
+      const holoGeo = new THREE.PlaneGeometry(1, 1, W - 1, H - 1);
+      const holoMat = new THREE.ShaderMaterial({
+        uniforms: uniforms3D,
+        vertexShader: vShader3D,
+        fragmentShader: fShader3D,
+        side: THREE.DoubleSide,
+        transparent: true,
+        depthWrite: true,
+        extensions: { derivatives: true },
+      });
+      const holoMesh = new THREE.Mesh(holoGeo, holoMat);
+      holoMesh.frustumCulled = false;
+      scene3D.add(holoMesh);
+
+      function resize3D() {
+        const rect = holoWrap.getBoundingClientRect();
+        const rw = Math.max(60, Math.floor(rect.width));
+        const rh = Math.max(60, Math.floor(rect.height));
+        renderer3D.setSize(rw, rh, false);
+        camera3D.aspect = rw / rh;
+        camera3D.updateProjectionMatrix();
+      }
+
+      /* =====================================================================
+         5. WebSocket 实时接入感知数据与 FSD5 二进制深度包
+      ===================================================================== */
+      let ws = null;
+      function connectWS() {
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        ws = new WebSocket(`${proto}//${location.host}/ws`);
+        ws.binaryType = "arraybuffer";
+
+        ws.onopen = () => { state.wsConnected = true; };
+        ws.onclose = () => {
+          state.wsConnected = false;
+          setTimeout(connectWS, 1500);
+        };
+        ws.onerror = () => {};
+
+        ws.onmessage = (ev) => {
+          if (typeof ev.data === "string") {
+            try {
+              const msg = JSON.parse(ev.data);
+              if (msg.type === "perception") {
+                state.camConnected = !!msg.camera_connected;
+                state.esp32Url = msg.esp32_url || "";
+                state.fps = Number(msg.fps || 0);
+                state.device = msg.device || "cuda:0";
+                if (typeof msg.center_min_z === "number") {
+                  state.centerMinZ = msg.center_min_z;
+                }
+                const newTargets = Array.isArray(msg.targets) ? msg.targets : [];
+                // 新目标进入视野时触发清脆战甲锁定音效
+                const curIds = new Set(newTargets.map((t) => t.label));
+                let hasNew = false;
+                for (const id of curIds) {
+                  if (!state.lastTargetIds.has(id)) { hasNew = true; break; }
+                }
+                if (hasNew && !state.bootActive) playLockChirp();
+                state.lastTargetIds = curIds;
+                state.targets = newTargets;
+              }
+            } catch (_) {}
+          } else if (ev.data instanceof ArrayBuffer) {
+            const view = new DataView(ev.data);
+            if (ev.data.byteLength < 20) return;
+            const magic =
+              String.fromCharCode(view.getUint8(0)) +
+              String.fromCharCode(view.getUint8(1)) +
+              String.fromCharCode(view.getUint8(2)) +
+              String.fromCharCode(view.getUint8(3));
+            if (magic !== "FSD5") return;
+            const gw = view.getUint16(4, true);
+            const gh = view.getUint16(6, true);
+            if (gw !== W || gh !== H) return;
+            uniforms3D.uZNear.value = view.getFloat32(8, true);
+            uniforms3D.uZFar.value = view.getFloat32(12, true);
+            uniforms3D.uPitchRad.value = THREE.MathUtils.degToRad(view.getFloat32(16, true));
+
+            const tex1Len = W * H * 4;
+            const tex2Len = (W / 2) * (H / 2) * 4;
+            if (ev.data.byteLength >= 20 + tex1Len + tex2Len) {
+              depthTexBuf.set(new Uint8Array(ev.data, 20, tex1Len));
+              depthTex.needsUpdate = true;
+              rgbTexBuf.set(new Uint8Array(ev.data, 20 + tex1Len, tex2Len));
+              rgbTex.needsUpdate = true;
+              uniforms3D.uHasFrame.value = 1.0;
+            }
+          }
+        };
+      }
+      connectWS();
+
+      /* =====================================================================
+         6. 坐标变换辅助（确保旋转 0/90/180/270° + 镜像 + 缩放后锁定框依然精准对齐！）
+      ===================================================================== */
+      function mapNormToViewport(u, v, vx, vy, vw, vh, srcW, srcH) {
+        const rot = state.rotDeg;
+        const zoom = state.zoomLevels[state.zoomIdx];
+        const effW = (rot === 90 || rot === 270) ? srcH : srcW;
+        const effH = (rot === 90 || rot === 270) ? srcW : srcH;
+        const baseScale = Math.max(vw / effW, vh / effH) * zoom;
+
+        // 源图像以中心为原点的像素偏移
+        let px = (u - 0.5) * srcW;
+        let py = (v - 0.5) * srcH;
+
+        // 先应用旋转
+        const rad = (rot * Math.PI) / 180;
+        const c = Math.cos(rad), s = Math.sin(rad);
+        let rx = px * c - py * s;
+        let ry = px * s + py * c;
+
+        // 再应用水平镜像
+        if (state.mirror) rx = -rx;
+
+        return {
+          x: vx + vw * 0.5 + rx * baseScale,
+          y: vy + vh * 0.5 + ry * baseScale,
+        };
+      }
+
+      /* =====================================================================
+         7. 60fps J.A.R.V.I.S. 钢铁侠面甲主渲染引擎（单屏 & VR 双眼通用！）
+      ===================================================================== */
+      function drawEyeVisor(vx, vy, vw, vh, nowMs, isVR) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(vx, vy, vw, vh);
+        ctx.clip();
+
+        const cx = vx + vw * 0.5;
+        const cy = vy + vh * 0.5;
+        const minDim = Math.min(vw, vh);
+        const tSec = nowMs * 0.001;
+
+        // 1) 绘制实景画面（AR 战甲 / 混合透视模式）
+        if (state.viewMode !== "holo") {
+          ctx.fillStyle = "#02060c";
+          ctx.fillRect(vx, vy, vw, vh);
+
+          if (camImg.complete && camImg.naturalWidth > 0) {
+            const srcW = camImg.naturalWidth;
+            const srcH = camImg.naturalHeight;
+            const effW = (state.rotDeg === 90 || state.rotDeg === 270) ? srcH : srcW;
+            const effH = (state.rotDeg === 90 || state.rotDeg === 270) ? srcW : srcH;
+            const scale = Math.max(vw / effW, vh / effH) * state.zoomLevels[state.zoomIdx];
+
+            ctx.save();
+            ctx.translate(cx, cy);
+            if (state.mirror) ctx.scale(-1, 1);
+            if (state.rotDeg !== 0) ctx.rotate((state.rotDeg * Math.PI) / 180);
+            ctx.drawImage(camImg, -srcW * 0.5 * scale, -srcH * 0.5 * scale, srcW * scale, srcH * scale);
+            ctx.restore();
+
+            // 轻微战甲光学青蓝滤镜 + 暗角，瞬间带出电影感
+            const tintGrad = ctx.createRadialGradient(cx, cy, minDim * 0.25, cx, cy, Math.max(vw, vh) * 0.72);
+            tintGrad.addColorStop(0, "rgba(20, 190, 255, 0.03)");
+            tintGrad.addColorStop(0.72, "rgba(4, 30, 56, 0.16)");
+            tintGrad.addColorStop(1, "rgba(0, 6, 16, 0.68)");
+            ctx.fillStyle = tintGrad;
+            ctx.fillRect(vx, vy, vw, vh);
+          }
+        }
+
+        // 2) 计算近距防撞警告等级（<0.58m 危险红，0.58~1.05m 警戒金，>1.05m 战甲青）
+        const dist = state.smoothMinZ;
+        const isDanger = state.camConnected && dist < 0.58;
+        const isCaution = state.camConnected && !isDanger && dist < 1.05;
+        const mainCol = isDanger ? "#ff3b52" : (isCaution ? "#ffba42" : "#42e8ff");
+        const mainGlow = isDanger ? "rgba(255,59,82,0.75)" : (isCaution ? "rgba(255,186,66,0.65)" : "rgba(66,232,255,0.65)");
+        const subCol = isDanger ? "rgba(255,95,112,0.55)" : "rgba(66,232,255,0.34)";
+
+        // 3) 绘制实时 YOLO 目标锁定框（吃后端真实 bbox + 真实米制距离！）
+        if (state.viewMode !== "holo" && camImg.naturalWidth > 0 && state.targets.length > 0) {
+          const srcW = camImg.naturalWidth;
+          const srcH = camImg.naturalHeight;
+          state.targets.forEach((tgt, idx) => {
+            if (!Array.isArray(tgt.bbox) || tgt.bbox.length !== 4) return;
+            const [u1, v1, u2, v2] = tgt.bbox;
+            const pA = mapNormToViewport(u1, v1, vx, vy, vw, vh, srcW, srcH);
+            const pB = mapNormToViewport(u2, v2, vx, vy, vw, vh, srcW, srcH);
+            const x1 = Math.min(pA.x, pB.x);
+            const y1 = Math.min(pA.y, pB.y);
+            const x2 = Math.max(pA.x, pB.x);
+            const y2 = Math.max(pA.y, pB.y);
+            const bw = x2 - x1;
+            const bh = y2 - y1;
+            if (bw < 14 || bh < 14) return;
+
+            const tcx = (x1 + x2) * 0.5;
+            const tcy = (y1 + y2) * 0.5;
+            const isHuman = tgt.sem === 1;
+            const boxCol = tgt.z < 0.65 ? "#ff3b52" : (isHuman ? "#ffba42" : "#42e8ff");
+
+            // 四角战甲锁定括号
+            const corner = Math.min(20, bw * 0.24, bh * 0.24);
+            ctx.strokeStyle = boxCol;
+            ctx.lineWidth = isVR ? 1.6 : 2.1;
+            ctx.shadowColor = boxCol;
+            ctx.shadowBlur = 10;
+            ctx.beginPath();
+            // 左上
+            ctx.moveTo(x1, y1 + corner); ctx.lineTo(x1, y1); ctx.lineTo(x1 + corner, y1);
+            // 右上
+            ctx.moveTo(x2 - corner, y1); ctx.lineTo(x2, y1); ctx.lineTo(x2, y1 + corner);
+            // 左下
+            ctx.moveTo(x1, y2 - corner); ctx.lineTo(x1, y2); ctx.lineTo(x1 + corner, y2);
+            // 右下
+            ctx.moveTo(x2 - corner, y2); ctx.lineTo(x2, y2); ctx.lineTo(x2, y2 - corner);
+            ctx.stroke();
+
+            // 中心旋转全息瞄准环
+            const ringR = Math.min(24, Math.max(10, Math.min(bw, bh) * 0.18));
+            ctx.save();
+            ctx.translate(tcx, tcy);
+            ctx.rotate(tSec * (idx % 2 === 0 ? 1.4 : -1.4));
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.arc(0, 0, ringR, 0, Math.PI * 0.65);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(0, 0, ringR, Math.PI, Math.PI * 1.65);
+            ctx.stroke();
+            ctx.restore();
+
+            // 引导折线 + J.A.R.V.I.S. 情报标签
+            ctx.shadowBlur = 6;
+            const labelStr = `${String(tgt.label || "OBJ").toUpperCase()} // ${Number(tgt.z).toFixed(2)}M`;
+            const subStr = `CONF ${Math.round((tgt.conf || 0) * 100)}% ${isHuman ? "BIO-SIG" : "STRUCT"}`;
+            const tx = Math.min(vx + vw - 132, Math.max(vx + 10, x2 + 6));
+            const ty = Math.max(vy + 34, y1 + 12);
+            ctx.beginPath();
+            ctx.moveTo(x2, y1 + 6);
+            ctx.lineTo(tx - 4, ty - 4);
+            ctx.stroke();
+
+            ctx.fillStyle = "rgba(4, 16, 28, 0.72)";
+            ctx.fillRect(tx - 3, ty - 14, isVR ? 106 : 124, isVR ? 25 : 29);
+            ctx.strokeStyle = boxCol;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(tx - 3, ty - 14, isVR ? 106 : 124, isVR ? 25 : 29);
+
+            ctx.fillStyle = boxCol;
+            ctx.font = `700 ${isVR ? 9 : 11}px monospace`;
+            ctx.fillText(labelStr, tx + 2, ty - 2);
+            ctx.fillStyle = "rgba(215, 248, 255, 0.82)";
+            ctx.font = `500 ${isVR ? 8 : 9.5}px monospace`;
+            ctx.fillText(subStr, tx + 2, ty + 10);
+            ctx.shadowBlur = 0;
+          });
+        }
+
+        // 4) 面甲左右双层弧形能量翼（钢铁侠标志性对称弧线）
+        const arcR = minDim * 0.42;
+        ctx.strokeStyle = subCol;
+        ctx.lineWidth = isVR ? 1.2 : 1.8;
+        ctx.shadowColor = mainGlow;
+        ctx.shadowBlur = 10;
+
+        // 左翼外弧 + 能量刻度
+        ctx.beginPath();
+        ctx.arc(cx, cy, arcR, Math.PI * 0.72, Math.PI * 1.28);
+        ctx.stroke();
+        // 右翼外弧
+        ctx.beginPath();
+        ctx.arc(cx, cy, arcR, -Math.PI * 0.28, Math.PI * 0.28);
+        ctx.stroke();
+
+        // 旋转分段内环
+        const innerR = minDim * 0.22;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(state.rollRad);
+
+        ctx.strokeStyle = mainCol;
+        ctx.lineWidth = isVR ? 1.1 : 1.5;
+        for (let k = 0; k < 4; k++) {
+          const a0 = k * (Math.PI / 2) + 0.22 + Math.sin(tSec * 0.9) * 0.06;
+          ctx.beginPath();
+          ctx.arc(0, 0, innerR, a0, a0 + 0.52);
+          ctx.stroke();
+        }
+
+        // 人工地平线 + 俯仰梯级（跟随手机陀螺仪实时转动！）
+        const pitchPx = state.pitchDeg * (minDim * 0.0045);
+        ctx.strokeStyle = "rgba(66, 232, 255, 0.6)";
+        ctx.lineWidth = 1.2;
+        [-2, -1, 0, 1, 2].forEach((step) => {
+          const ly = pitchPx + step * (minDim * 0.048);
+          const halfW = step === 0 ? minDim * 0.11 : minDim * 0.048;
+          const gap = minDim * 0.028;
+          ctx.beginPath();
+          ctx.moveTo(-halfW, ly); ctx.lineTo(-gap, ly);
+          ctx.moveTo(gap, ly); ctx.lineTo(halfW, ly);
+          ctx.stroke();
+        });
+        ctx.restore();
+
+        // 中心反应堆准星十字
+        ctx.strokeStyle = mainCol;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+        ctx.moveTo(cx - 16, cy); ctx.lineTo(cx - 8, cy);
+        ctx.moveTo(cx + 8, cy); ctx.lineTo(cx + 16, cy);
+        ctx.moveTo(cx, cy - 16); ctx.lineTo(cx, cy - 8);
+        ctx.moveTo(cx, cy + 8); ctx.lineTo(cx, cy + 16);
+        ctx.stroke();
+
+        // 5) 顶部数字罗盘刻度尺（随方向/陀螺仪滚动）
+        const compW = Math.min(vw * 0.46, 320);
+        const compY = vy + (isVR ? 24 : 34);
+        ctx.strokeStyle = subCol;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx - compW * 0.5, compY);
+        ctx.lineTo(cx + compW * 0.5, compY);
+        ctx.stroke();
+
+        const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+        const pxPerDeg = compW / 90;
+        const startDeg = Math.floor((state.headingDeg - 45) / 5) * 5;
+        ctx.fillStyle = mainCol;
+        ctx.font = `700 ${isVR ? 8 : 10}px monospace`;
+        ctx.textAlign = "center";
+        for (let d = startDeg; d <= state.headingDeg + 45; d += 5) {
+          const x = cx + (d - state.headingDeg) * pxPerDeg;
+          if (x < cx - compW * 0.5 || x > cx + compW * 0.5) continue;
+          const normD = ((d % 360) + 360) % 360;
+          const major = normD % 45 === 0;
+          ctx.beginPath();
+          ctx.moveTo(x, compY);
+          ctx.lineTo(x, compY + (major ? 9 : 4));
+          ctx.stroke();
+          if (major) {
+            ctx.fillText(dirs[(normD / 45) % 8], x, compY - 4);
+          }
+        }
+        // 中央倒三角指针
+        ctx.fillStyle = "#ffba42";
+        ctx.beginPath();
+        ctx.moveTo(cx, compY + 11);
+        ctx.lineTo(cx - 4, compY + 17);
+        ctx.lineTo(cx + 4, compY + 17);
+        ctx.closePath();
+        ctx.fill();
+        ctx.textAlign = "left";
+
+        // 6) 左侧遥测数据翼（战甲核心状态）
+        const lx = vx + (isVR ? 12 : 22);
+        const ly = cy - (isVR ? 54 : 74);
+        ctx.fillStyle = mainCol;
+        ctx.font = `700 ${isVR ? 9 : 11}px monospace`;
+        ctx.fillText("MARK-85 // J.A.R.V.I.S.", lx, ly);
+        ctx.fillStyle = "rgba(210, 248, 255, 0.88)";
+        ctx.font = `600 ${isVR ? 8 : 10.5}px monospace`;
+        ctx.fillText(`LINK  : ${state.camConnected ? "ONLINE" : "SYNCING..."}`, lx, ly + 17);
+        ctx.fillText(`GPU   : ${state.fps.toFixed(1)} FPS`, lx, ly + 32);
+        ctx.fillText(`OPTIC : ${state.rotDeg}° ${state.mirror ? "MIRROR" : "STD"} ${state.zoomLevels[state.zoomIdx].toFixed(2)}x`, lx, ly + 47);
+        ctx.fillText(`TRACK : ${state.targets.length} TARGETS`, lx, ly + 62);
+
+        // 动态能量条
+        const barW = isVR ? 72 : 108;
+        const powerFill = Math.min(1, 0.55 + 0.35 * Math.sin(tSec * 1.6) + (state.camConnected ? 0.12 : 0));
+        ctx.strokeStyle = subCol;
+        ctx.strokeRect(lx, ly + 74, barW, 6);
+        ctx.fillStyle = "#ffba42";
+        ctx.fillRect(lx + 1, ly + 75, (barW - 2) * powerFill, 4);
+
+        // 7) 右侧防撞距离仪（戴纸箱子走路防撞墙核心！）
+        const rx = vx + vw - (isVR ? 104 : 154);
+        const ry = cy - (isVR ? 54 : 74);
+        ctx.fillStyle = mainCol;
+        ctx.font = `700 ${isVR ? 9 : 11}px monospace`;
+        ctx.fillText("PROXIMITY LIDAR", rx, ry);
+        ctx.font = `800 ${isVR ? 18 : 26}px monospace`;
+        ctx.fillText(state.camConnected ? `${dist.toFixed(2)}m` : "--.-m", rx, ry + (isVR ? 24 : 32));
+        ctx.font = `700 ${isVR ? 8.5 : 10.5}px monospace`;
+        ctx.fillText(
+          isDanger ? "⚠ COLLISION ALERT" : (isCaution ? "▲ OBSTACLE NEAR" : "● PATH CLEAR"),
+          rx,
+          ry + (isVR ? 38 : 50)
+        );
+
+        // 距离进度条
+        const proxNorm = Math.max(0.05, Math.min(1, 1 - (dist - 0.25) / 2.6));
+        ctx.strokeStyle = subCol;
+        ctx.strokeRect(rx, ry + (isVR ? 45 : 58), barW, 6);
+        ctx.fillStyle = mainCol;
+        ctx.fillRect(rx + 1, ry + (isVR ? 46 : 59), (barW - 2) * proxNorm, 4);
+
+        // 8) 危险近距脉冲红框（防止戴纸箱撞墙！）
+        if (isDanger) {
+          const pulseA = 0.25 + 0.45 * Math.abs(Math.sin(tSec * 7.5));
+          ctx.strokeStyle = `rgba(255, 59, 82, ${pulseA.toFixed(2)})`;
+          ctx.lineWidth = isVR ? 4 : 7;
+          ctx.strokeRect(vx + 4, vy + 4, vw - 8, vh - 8);
+
+          ctx.fillStyle = `rgba(255, 59, 82, ${(0.55 + pulseA * 0.45).toFixed(2)})`;
+          ctx.font = `800 ${isVR ? 11 : 15}px monospace`;
+          ctx.textAlign = "center";
+          ctx.fillText(`⚠ PROXIMITY WARNING: ${dist.toFixed(2)}M ⚠`, cx, vy + vh - (isVR ? 28 : 88));
+          ctx.textAlign = "left";
+        }
+
+        // 9) 战甲开机扫描自检动画（前 1.6 秒）
+        const bootElapsed = (nowMs - state.bootStartMs) * 0.001;
+        if (bootElapsed < 1.65) {
+          state.bootActive = true;
+          const p = bootElapsed / 1.65;
+          const scanY = vy + p * vh;
+          const scanGrad = ctx.createLinearGradient(0, scanY - 40, 0, scanY + 6);
+          scanGrad.addColorStop(0, "rgba(66, 232, 255, 0)");
+          scanGrad.addColorStop(1, "rgba(66, 232, 255, 0.55)");
+          ctx.fillStyle = scanGrad;
+          ctx.fillRect(vx, scanY - 40, vw, 44);
+          ctx.fillStyle = "#b8faff";
+          ctx.fillRect(vx, scanY, vw, 2);
+
+          ctx.fillStyle = "#7ff2ff";
+          ctx.font = `700 ${isVR ? 9 : 12}px monospace`;
+          const lines = [
+            "INITIALIZING MARK-85 VISOR...",
+            "OPTICAL LINK: ESP32-S3 STREAM... OK",
+            "DEPTH-ANYTHING-V2 LIDAR... ONLINE",
+            "J.A.R.V.I.S. TACTICAL HUD... ACTIVE",
+          ];
+          const showCount = Math.min(lines.length, Math.floor(p * 5) + 1);
+          for (let i = 0; i < showCount; i++) {
+            ctx.fillText(`> ${lines[i]}`, cx - (isVR ? 90 : 145), cy + (isVR ? 45 : 68) + i * (isVR ? 13 : 18));
+          }
+        } else {
+          state.bootActive = false;
+        }
+
+        ctx.shadowBlur = 0;
+        ctx.restore();
+      }
+
+      /* =====================================================================
+         8. 60fps 主循环（驱动 Canvas HUD + Three.js 3D 全息渲染器）
+      ===================================================================== */
+      function resizeCanvas() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        if (visorCanvas.width !== Math.floor(w * dpr) || visorCanvas.height !== Math.floor(h * dpr)) {
+          visorCanvas.width = Math.floor(w * dpr);
+          visorCanvas.height = Math.floor(h * dpr);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+        resize3D();
+      }
+      window.addEventListener("resize", resizeCanvas);
+      resizeCanvas();
+
+      function animate(nowMs) {
+        requestAnimationFrame(animate);
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const tSec = nowMs * 0.001;
+
+        // 平滑滤波距离与陀螺仪姿态
+        state.smoothMinZ += (state.centerMinZ - state.smoothMinZ) * 0.14;
+        if (!state.gyroOn) {
+          state.targetRollRad = Math.sin(tSec * 0.55) * 0.025;
+          state.targetPitchDeg = Math.cos(tSec * 0.42) * 1.4;
+          state.targetHeadingDeg = (tSec * 4.0) % 360;
+        }
+        state.rollRad += (state.targetRollRad - state.rollRad) * 0.15;
+        state.pitchDeg += (state.targetPitchDeg - state.pitchDeg) * 0.15;
+        state.headingDeg = state.targetHeadingDeg;
+
+        // 危险防撞蜂鸣限频（每 0.65 秒最多响一次）
+        if (state.camConnected && state.smoothMinZ < 0.58 && !state.bootActive) {
+          if (nowMs - state.lastAlertBeepMs > 650) {
+            state.lastAlertBeepMs = nowMs;
+            playProximityBeep();
+          }
+        }
+
+        // 清空并绘制 60fps HUD（单屏头盔 or VR 左右双眼分屏）
+        ctx.clearRect(0, 0, vw, vh);
+        if (state.vrSplit) {
+          const halfW = vw * 0.5;
+          drawEyeVisor(0, 0, halfW - 1, vh, nowMs, true);
+          drawEyeVisor(halfW + 1, 0, halfW - 1, vh, nowMs, true);
+          // VR 中央光学分界线
+          ctx.fillStyle = "#000000";
+          ctx.fillRect(halfW - 2, 0, 4, vh);
+          ctx.fillStyle = "rgba(66, 232, 255, 0.35)";
+          ctx.fillRect(halfW - 0.5, 0, 1, vh);
+        } else {
+          drawEyeVisor(0, 0, vw, vh, nowMs, false);
+        }
+
+        // 驱动 GPU FSD5 3D 全息视图（当小雷达可见或处于 HOLO/BLEND 模式时渲染）
+        const need3D = !state.vrSplit && (state.viewMode !== "ar" || state.showMiniRadar);
+        if (need3D) {
+          uniforms3D.uTime.value = tSec;
+          uniforms3D.uDanger.value = state.smoothMinZ < 0.58 ? 1.0 : 0.0;
+          if (state.viewMode === "ar") {
+            // 小雷达轻轻自动左右巡航展示立体感
+            camera3D.position.set(Math.sin(tSec * 0.55) * 0.36, 0.22, 0.38);
+            camera3D.lookAt(0, -0.04, -1.45);
+          } else {
+            // 全屏 3D / 混合透视跟随头盔视角
+            camera3D.position.set(0.0, 0.04, 0.10);
+            camera3D.lookAt(0, -0.02, -1.8);
+          }
+          renderer3D.render(scene3D, camera3D);
+        }
+      }
+      requestAnimationFrame(animate);
+
+      /* =====================================================================
+         9. 控制条交互 & 自动隐藏（方便塞进纸箱子里纯粹体验）
+      ===================================================================== */
+      function showDockTemporarily() {
+        state.dockVisible = true;
+        topBar.classList.remove("auto-hidden");
+        dock.classList.remove("auto-hidden");
+        clearTimeout(state.dockTimer);
+        state.dockTimer = setTimeout(() => {
+          state.dockVisible = false;
+          topBar.classList.add("auto-hidden");
+          dock.classList.add("auto-hidden");
+        }, 4800);
+      }
+
+      visorCanvas.addEventListener("click", () => {
+        if (state.dockVisible) {
+          state.dockVisible = false;
+          topBar.classList.add("auto-hidden");
+          dock.classList.add("auto-hidden");
+          clearTimeout(state.dockTimer);
+        } else {
+          showDockTemporarily();
+        }
+      });
+
+      function syncUI() {
+        document.getElementById("btn-mode-ar").classList.toggle("active", state.viewMode === "ar");
+        document.getElementById("btn-mode-holo").classList.toggle("active", state.viewMode === "holo");
+        document.getElementById("btn-mode-blend").classList.toggle("active", state.viewMode === "blend");
+
+        const vrBtn = document.getElementById("btn-vr");
+        vrBtn.classList.toggle("warn-active", state.vrSplit);
+        vrBtn.textContent = state.vrSplit ? "单屏头盔" : "VR 双眼";
+
+        document.getElementById("btn-rot").textContent = `旋转 ${state.rotDeg}°`;
+        const mirBtn = document.getElementById("btn-mirror");
+        mirBtn.classList.toggle("active", state.mirror);
+        mirBtn.textContent = state.mirror ? "镜像开" : "镜像关";
+
+        document.getElementById("btn-zoom").textContent = `缩放 ${state.zoomLevels[state.zoomIdx].toFixed(2).replace(/\.00$/, ".0")}×`;
+
+        const radBtn = document.getElementById("btn-radar");
+        radBtn.classList.toggle("active", state.showMiniRadar);
+
+        const gyroBtn = document.getElementById("btn-gyro");
+        gyroBtn.classList.toggle("active", state.gyroOn);
+
+        const audBtn = document.getElementById("btn-audio");
+        audBtn.classList.toggle("active", state.audioOn);
+        audBtn.textContent = state.audioOn ? "音效开" : "静音";
+
+        // 更新 3D 全息容器形态
+        holoWrap.classList.remove("fullscreen-3d", "blend-3d", "hidden");
+        if (state.vrSplit) {
+          holoWrap.classList.add("hidden");
+        } else if (state.viewMode === "holo") {
+          holoWrap.classList.add("fullscreen-3d");
+        } else if (state.viewMode === "blend") {
+          holoWrap.classList.add("blend-3d");
+        } else if (!state.showMiniRadar) {
+          holoWrap.classList.add("hidden");
+        }
+        setTimeout(resize3D, 30);
+        showDockTemporarily();
+      }
+
+      document.getElementById("btn-mode-ar").onclick = () => { state.viewMode = "ar"; syncUI(); };
+      document.getElementById("btn-mode-holo").onclick = () => { state.viewMode = "holo"; syncUI(); };
+      document.getElementById("btn-mode-blend").onclick = () => { state.viewMode = "blend"; syncUI(); };
+      document.getElementById("btn-vr").onclick = () => {
+        state.vrSplit = !state.vrSplit;
+        if (state.vrSplit && state.viewMode === "holo") state.viewMode = "ar";
+        syncUI();
+      };
+      document.getElementById("btn-rot").onclick = () => { state.rotDeg = (state.rotDeg + 90) % 360; syncUI(); };
+      document.getElementById("btn-mirror").onclick = () => { state.mirror = !state.mirror; syncUI(); };
+      document.getElementById("btn-zoom").onclick = () => { state.zoomIdx = (state.zoomIdx + 1) % state.zoomLevels.length; syncUI(); };
+      document.getElementById("btn-radar").onclick = () => { state.showMiniRadar = !state.showMiniRadar; syncUI(); };
+      document.getElementById("btn-gyro").onclick = toggleGyro;
+      document.getElementById("btn-audio").onclick = () => { state.audioOn = !state.audioOn; if (state.audioOn) playLockChirp(); syncUI(); };
+      document.getElementById("btn-fs").onclick = async () => {
+        try {
+          if (!document.fullscreenElement) {
+            await document.documentElement.requestFullscreen();
+            requestWakeLock();
+          } else {
+            await document.exitFullscreen();
+          }
+        } catch (_) {}
+        showDockTemporarily();
+      };
+
+      document.getElementById("btn-replay-boot").onclick = () => {
+        state.bootStartMs = performance.now();
+        playBootSound();
+        showDockTemporarily();
+      };
+
+      document.getElementById("btn-cam-ip").onclick = () => {
+        const cur = state.esp32Url || "http://192.168.1.14/stream";
+        const val = window.prompt("输入 ESP32-S3 IP 或完整流地址：", cur);
+        if (val && val.trim() && ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "set_camera_url", url: val.trim() }));
+        }
+        showDockTemporarily();
+      };
+
+      // 点击小雷达可直接切换成全屏 3D 全息战甲视野
+      holoWrap.addEventListener("click", () => {
+        if (state.viewMode === "ar") {
+          state.viewMode = "holo";
+          syncUI();
+        }
+      });
+
+      // 点击开机反应堆核心：解锁音效、屏幕常亮并启动 J.A.R.V.I.S. 扫描自检
+      bootSplash.addEventListener("click", () => {
+        bootSplash.classList.add("dismissed");
+        state.bootStartMs = performance.now();
+        playBootSound();
+        requestWakeLock();
+        syncUI();
+      });
+    })();
+  </script>
+</body>
+</html>

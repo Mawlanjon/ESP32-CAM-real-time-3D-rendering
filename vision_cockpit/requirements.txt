@@ -1,0 +1,13 @@
+# 桌面版 FSD 实时 3D 视觉感知与中控系统依赖
+# RTX 50 系列（Blackwell）GPU 请先安装 CUDA 12.8 版 PyTorch：
+# pip install torch torchvision --index-url https://mirrors.nju.edu.cn/pytorch/whl/cu128
+
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+opencv-python>=4.10.0
+ultralytics>=8.3.0
+transformers>=4.48.0
+safetensors>=0.4.5
+numpy>=1.26.0
+websockets>=13.0
+pyserial>=3.5

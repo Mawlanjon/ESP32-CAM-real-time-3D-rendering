@@ -1,0 +1,25 @@
+# PlatformIO / IDE
+.pio/
+.vscode/
+*.log
+
+# 本地私有 Wi-Fi 密码（绝不上传！）
+include/secrets.h
+
+# Python 虚拟环境与缓存
+vision_cockpit/.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 大体积 AI 模型权重（请按 README 指南自行下载）
+vision_cockpit/models/
+vision_cockpit/*.pt
+*.safetensors
+*.onnx
+*.bin
+*.pth
+
+# 系统临时文件
+.DS_Store
+Thumbs.db
