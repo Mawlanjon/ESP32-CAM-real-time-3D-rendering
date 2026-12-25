@@ -256,12 +256,15 @@ class TableObjectDetector:
                 if area_ratio > YOLO_TABLETOP_MAX_AREA_RATIO:
                     continue
 
-            if "cx_px" in t and "cy_px" in t:
+            if "base_cx_px" in t and "base_cy_px" in t:
+                # 优先使用分割 mask 底部接触桌面的质心，大幅降低斜俯视高度视差
+                cu, cv_y = float(t["base_cx_px"]), float(t["base_cy_px"])
+            elif "cx_px" in t and "cy_px" in t:
                 cu, cv_y = float(t["cx_px"]), float(t["cy_px"])
             elif bbox and len(bbox) == 4:
                 x1, y1, x2, y2 = bbox
                 cu = 0.5 * (x1 + x2) * frame_w
-                cv_y = 0.5 * (y1 + y2) * frame_h
+                cv_y = (y1 + 0.82 * (y2 - y1)) * frame_h
             else:
                 continue
 

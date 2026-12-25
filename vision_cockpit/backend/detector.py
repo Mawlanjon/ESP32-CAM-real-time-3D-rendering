@@ -382,6 +382,9 @@ class VisionDetector:
                                 inst_mask_grid = None
                                 mask_cx = 0.5 * (x1 + x2)
                                 mask_cy = 0.5 * (y1 + y2)
+                                # 斜俯视接触桌面底边质心（减轻有高度物体的透视视差）
+                                base_cx = 0.5 * (x1 + x2)
+                                base_cy = y1 + 0.82 * (y2 - y1)
                                 if masks_data is not None and idx < len(masks_data):
                                     m_raw = masks_data[idx]
                                     m_grid = cv2.resize(
@@ -404,6 +407,11 @@ class VisionDetector:
                                     if xs.size > 0:
                                         mask_cx = float(xs.mean())
                                         mask_cy = float(ys.mean())
+                                        y_cut = float(np.percentile(ys, 75))
+                                        bot = ys >= y_cut
+                                        if np.any(bot):
+                                            base_cx = float(xs[bot].mean())
+                                            base_cy = float(ys[bot].mean())
                                     overlay[m_vis] = color
                                     has_overlay = True
                                 else:
@@ -433,6 +441,8 @@ class VisionDetector:
                                         "height": h_m,
                                         "cx_px": round(mask_cx, 1),
                                         "cy_px": round(mask_cy, 1),
+                                        "base_cx_px": round(base_cx, 1),
+                                        "base_cy_px": round(base_cy, 1),
                                         "bbox": [
                                             round(max(0.0, min(1.0, x1 / img_w)), 4),
                                             round(max(0.0, min(1.0, y1 / img_h)), 4),

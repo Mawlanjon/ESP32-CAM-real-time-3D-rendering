@@ -20,6 +20,7 @@ from .config import (
     WS_PUSH_HZ,
 )
 from .detector import VisionDetector
+from .follow_controller import FollowController
 from .table_objects import TableObjectDetector
 from .table_workspace import TableWorkspace, generate_printable_mat_png
 from .vehicle_bridge import VehicleBridge
@@ -37,6 +38,7 @@ vehicle_bridge = VehicleBridge()
 table_workspace = TableWorkspace()
 table_objects = TableObjectDetector()
 arm_bridge = ArmBridge(ARM_BRIDGE_URL)
+follow_controller = FollowController(table_workspace, table_objects, arm_bridge)
 
 
 class TableConfigRequest(BaseModel):
@@ -95,14 +97,24 @@ class L4ConfigRequest(BaseModel):
     min_area_px: int | None = None
 
 
+class L5ConfigRequest(BaseModel):
+    enabled: bool | None = None
+    hover_z_mm: float | None = None
+    speed_scale: float | None = None
+    settle_sec: float | None = None
+    deadband_mm: float | None = None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     camera_stream.start()
     vision_detector.start()
     vehicle_bridge.start()
+    follow_controller.start()
     try:
         yield
     finally:
+        follow_controller.stop()
         vehicle_bridge.stop()
         vision_detector.stop()
         camera_stream.stop()
@@ -247,6 +259,7 @@ async def api_arm_execute(req: ArmExecuteRequest) -> JSONResponse:
 
 @app.post("/api/arm/stop")
 async def api_arm_stop() -> JSONResponse:
+    follow_controller.set_enabled(False, reason="触发急停，已暂停 L5 跟随")
     res = await asyncio.to_thread(arm_bridge.stop)
     arm_bridge.append_history("急停", True, "触发 STOP 急停指令")
     return JSONResponse(res)
@@ -300,6 +313,25 @@ async def api_l4_config(req: L4ConfigRequest) -> JSONResponse:
     )
     st["yolo_ready"] = vision_detector._model is not None
     return JSONResponse(st)
+
+
+# ===================== L5「猫捉老鼠」自动跟随 API =====================
+
+@app.get("/api/l5/status")
+async def api_l5_status() -> JSONResponse:
+    return JSONResponse(follow_controller.get_status())
+
+
+@app.post("/api/l5/config")
+async def api_l5_config(req: L5ConfigRequest) -> JSONResponse:
+    st = follow_controller.update_config(
+        enabled=req.enabled,
+        hover_z_mm=req.hover_z_mm,
+        speed_scale=req.speed_scale,
+        settle_sec=req.settle_sec,
+        deadband_mm=req.deadband_mm,
+    )
+    return JSONResponse(st, status_code=400 if st.get("error") else 200)
 
 
 @app.get("/api/table/pixel_to_mm")

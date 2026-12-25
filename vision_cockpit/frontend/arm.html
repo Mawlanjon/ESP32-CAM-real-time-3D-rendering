@@ -326,6 +326,20 @@
       min-width: 72px;
       padding: 4px 8px;
     }
+    .progress-track {
+      height: 6px;
+      background: #0b111b;
+      border: 1px solid #1d2a3d;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 8px;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #34d399);
+      transition: width 0.15s linear;
+    }
     .check-row {
       display: flex;
       align-items: center;
@@ -475,6 +489,24 @@
     </section>
 
     <aside class="side-col">
+      <!-- L5 猫捉老鼠（自动跟随） -->
+      <div class="card">
+        <h3>L5 猫捉老鼠（自动跟随） <span id="l5Badge" class="pill">未开启</span></h3>
+        <div class="form-grid">
+          <label class="field">静止等待 (秒)
+            <input type="number" id="inL5Settle" value="1.5" min="0.5" max="5.0" step="0.2" />
+          </label>
+          <label class="field">最小触发位移 (mm)
+            <input type="number" id="inL5Deadband" value="15" min="5" max="100" step="5" />
+          </label>
+        </div>
+        <div class="btn-row">
+          <button id="btnL5Toggle" class="primary">开启 L5 自动跟随</button>
+        </div>
+        <div class="progress-track"><div id="l5Bar" class="progress-fill"></div></div>
+        <div id="l5Msg" class="msg-log">挪动物体后手撤走，静止 1.5 秒机械臂将自动跟过去（沿用上方悬停 Z 与限速）。</div>
+      </div>
+
       <!-- L4 桌面物体自动识别 -->
       <div class="card">
         <h3>L4 桌面物体识别 <span id="l4Badge" class="pill">未开启</span></h3>
@@ -627,6 +659,13 @@
     const l4Hint = document.getElementById("l4Hint");
     const l4List = document.getElementById("l4List");
 
+    const l5Badge = document.getElementById("l5Badge");
+    const inL5Settle = document.getElementById("inL5Settle");
+    const inL5Deadband = document.getElementById("inL5Deadband");
+    const btnL5Toggle = document.getElementById("btnL5Toggle");
+    const l5Bar = document.getElementById("l5Bar");
+    const l5Msg = document.getElementById("l5Msg");
+
     const tcpX = document.getElementById("tcpX");
     const tcpY = document.getElementById("tcpY");
     const tcpZ = document.getElementById("tcpZ");
@@ -659,7 +698,9 @@
     let tableStatus = null;
     let armStatus = null;
     let l4Status = null;
+    let l5Status = null;
     let l4Init = false;
+    let l5Init = false;
     let cfgInitialized = false;
     let armUrlInitialized = false;
     let interactMode = "measure"; // "measure" | "point"
@@ -897,6 +938,56 @@
       try {
         const st = await fetch("/api/l4/status").then(r => r.json());
         applyL4Status(st);
+      } catch (e) {}
+    }
+
+    function applyL5Status(st) {
+      l5Status = st;
+      if (!l5Init) {
+        inL5Settle.value = st.settle_sec ?? 1.5;
+        inL5Deadband.value = st.deadband_mm ?? 15;
+        l5Init = true;
+      }
+      const stateLabels = {
+        OFF: "未开启",
+        WATCHING: "观察中",
+        STABILIZING: "等待静止",
+        MOVING: "跟随移动中",
+        COOLDOWN: "冷却中",
+      };
+      const label = stateLabels[st.state] || st.state;
+      l5Badge.textContent = st.enabled ? `${label} · ${st.follow_count}次` : "未开启";
+      l5Badge.className = "pill " + (st.state === "MOVING" ? "warn" : (st.enabled ? "ok" : ""));
+      btnL5Toggle.textContent = st.enabled ? "暂停 L5 自动跟随" : "开启 L5 自动跟随";
+      btnL5Toggle.className = st.enabled ? "danger" : "primary";
+      l5Bar.style.width = `${Math.round((st.stable_progress || 0) * 100)}%`;
+      l5Msg.textContent = st.message || "";
+      l5Msg.className = "msg-log" + (st.enabled ? " ok" : "");
+    }
+
+    btnL5Toggle.addEventListener("click", async () => {
+      const next = !(l5Status && l5Status.enabled);
+      const res = await fetch("/api/l5/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: next,
+          hover_z_mm: parseFloat(inHoverZ.value) || 50.0,
+          speed_scale: parseFloat(inSpeed.value) || 0.05,
+          settle_sec: parseFloat(inL5Settle.value) || 1.5,
+          deadband_mm: parseFloat(inL5Deadband.value) || 15.0,
+        }),
+      }).then(r => r.json());
+      if (res.error) {
+        setArmLog(`L5 启动失败：${res.error}`, "err");
+      }
+      applyL5Status(res);
+    });
+
+    async function pollL5() {
+      try {
+        const st = await fetch("/api/l5/status").then(r => r.json());
+        applyL5Status(st);
       } catch (e) {}
     }
 
@@ -1168,9 +1259,11 @@
     pollTable();
     pollArm();
     pollL4();
+    pollL5();
     setInterval(pollTable, 350);
     setInterval(pollArm, 500);
     setInterval(pollL4, 450);
+    setInterval(pollL5, 250);
   </script>
 </body>
 </html>
