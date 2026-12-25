@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import rospy
 import moveit_commander
 from geometry_msgs.msg import Pose, PoseStamped
+from moveit_msgs.msg import DisplayTrajectory
 from sensor_msgs.msg import JointState
 from tf.transformations import euler_from_quaternion, quaternion_from_euler
 
@@ -35,13 +36,19 @@ LISTEN_PORT = int(os.getenv("ARM_BRIDGE_PORT", "8088"))
 GROUP_NAME = os.getenv("ARM_GROUP_NAME", "manipulator_e3")
 
 DEFAULT_SPEED_SCALE = float(os.getenv("ARM_DEFAULT_SPEED", "0.05"))
-MAX_SPEED_SCALE = float(os.getenv("ARM_MAX_SPEED", "0.20"))
-MAX_STEP_DISTANCE_M = float(os.getenv("ARM_MAX_STEP_M", "0.35"))
+MAX_SPEED_SCALE = float(os.getenv("ARM_MAX_SPEED", "0.15"))
+MAX_STEP_DISTANCE_M = float(os.getenv("ARM_MAX_STEP_M", "0.30"))
 MAX_REACH_XY_M = float(os.getenv("ARM_MAX_REACH_XY_M", "0.60"))
 MIN_Z_M = float(os.getenv("ARM_MIN_Z_M", "-0.05"))
 MAX_Z_M = float(os.getenv("ARM_MAX_Z_M", "0.75"))
 JOINT_STALE_SEC = float(os.getenv("ARM_JOINT_STALE_SEC", "1.0"))
 PLAN_EXPIRE_SEC = 60.0
+
+# 防甩臂 / 防惊跳硬安全门槛
+MAX_JOINT_SWING_RAD = math.radians(float(os.getenv("ARM_MAX_JOINT_DELTA_DEG", "110.0")))
+MAX_START_MISMATCH_RAD = math.radians(1.5)   # 执行前起点偏差 > 1.5° 直接拒绝
+MAX_JOINT_VEL_RAD_S = float(os.getenv("ARM_MAX_JOINT_VEL", "0.45"))  # 约 25°/s 硬上限
+MAX_POINT_STEP_RAD = math.radians(3.5)       # 单插补点最大跳变 3.5°
 
 
 class MoveItBridge:
@@ -73,6 +80,7 @@ class MoveItBridge:
         self.ee_link = self.group.get_end_effector_link()
 
         self._joint_sub = rospy.Subscriber("/joint_states", JointState, self._on_joint_state, queue_size=5)
+        self._disp_pub = rospy.Publisher("/move_group/display_planned_path", DisplayTrajectory, queue_size=1)
         rospy.loginfo(
             "arm_http_bridge ready: group=%s, ee=%s, frame=%s, speed=%.2f",
             self.group_name,
@@ -151,6 +159,62 @@ class MoveItBridge:
                 "pending_target": self._pending_target if has_plan else None,
             }
 
+    def _validate_trajectory(self, traj, cur_joints: list) -> str:
+        """
+        四重轨迹安全检查，返回空字符串表示通过，否则返回拒绝原因：
+        1. 拒绝全零假状态
+        2. 起点与当前真实关节角偏差 <= 1.5°（防惊跳）
+        3. 任意关节全程摆幅 <= MAX_JOINT_SWING_RAD（防 IK 构型翻转甩臂）
+        4. 任意相邻点步长 <= 3.5° 且关节角速度 <= MAX_JOINT_VEL_RAD_S（防关节超速）
+        """
+        if not cur_joints or len(cur_joints) < 6:
+            return "无法读取当前 6 轴关节角，拒绝规划/执行"
+        if all(abs(q) < 1e-4 for q in cur_joints[:6]):
+            return "当前 /joint_states 为全 0（疑似驱动未同步真机），为防惊跳已拒绝"
+
+        pts = getattr(getattr(traj, "joint_trajectory", None), "points", None)
+        if not pts or len(pts) < 2:
+            return "轨迹点为空或不足"
+
+        q0 = list(pts[0].positions[:6])
+        start_diff = max(abs(a - b) for a, b in zip(q0, cur_joints[:6]))
+        if start_diff > MAX_START_MISMATCH_RAD:
+            return f"轨迹起点与当前真机关节偏差 {math.degrees(start_diff):.2f}° 超过安全上限，为防惊跳已拒绝"
+
+        max_swing = 0.0
+        max_vel = 0.0
+        max_step = 0.0
+        prev_q = q0
+        prev_t = pts[0].time_from_start.to_sec()
+
+        for pt in pts[1:]:
+            q = list(pt.positions[:6])
+            t = pt.time_from_start.to_sec()
+            dt = t - prev_t
+            step = max(abs(a - b) for a, b in zip(q, prev_q))
+            swing = max(abs(a - b) for a, b in zip(q, q0))
+            if step > max_step:
+                max_step = step
+            if swing > max_swing:
+                max_swing = swing
+            if dt > 1e-5:
+                vel = step / dt
+                if vel > max_vel:
+                    max_vel = vel
+            prev_q = q
+            prev_t = t
+
+        if max_swing > MAX_JOINT_SWING_RAD:
+            return (
+                f"检测到关节大角度翻转（最大摆幅 {math.degrees(max_swing):.1f}° > "
+                f"{math.degrees(MAX_JOINT_SWING_RAD):.0f}°），疑似 IK 甩臂，已拦截！"
+            )
+        if max_step > MAX_POINT_STEP_RAD:
+            return f"检测到轨迹单步关节跳变 {math.degrees(max_step):.2f}°，存在超速风险，已拦截！"
+        if max_vel > MAX_JOINT_VEL_RAD_S:
+            return f"检测到轨迹峰值角速度 {max_vel:.2f} rad/s 超过安全上限 {MAX_JOINT_VEL_RAD_S:.2f} rad/s，已拦截！"
+        return ""
+
     def plan_pose(self, req: dict) -> dict:
         age = self._joint_age()
         if age > JOINT_STALE_SEC:
@@ -220,21 +284,57 @@ class MoveItBridge:
             self.group.set_max_acceleration_scaling_factor(speed)
 
             # 强制从真实当前状态开始规划（防惊跳）
+            cur_joints = [float(v) for v in self.group.get_current_joint_values()]
             self.group.set_start_state_to_current_state()
             self.group.clear_pose_targets()
-            self.group.set_pose_target(target)
 
-            plan_res = self.group.plan()
-            # ROS Noetic 返回 tuple: (success, trajectory, planning_time, error_code)
-            if isinstance(plan_res, tuple):
-                success, traj = bool(plan_res[0]), plan_res[1]
-            else:
-                traj = plan_res
-                success = bool(traj and len(traj.joint_trajectory.points) > 0)
+            # 优先使用笛卡尔直线规划 + jump_threshold=1.5（从根源杜绝 IK 构型翻转甩臂）
+            success = False
+            traj = None
+            plan_mode = "joint"
+            try:
+                c_traj, fraction = self.group.compute_cartesian_path([target], 0.008, 1.5)
+                if fraction >= 0.98 and c_traj and len(c_traj.joint_trajectory.points) >= 2:
+                    cur_state = self.robot.get_current_state()
+                    try:
+                        traj = self.group.retime_trajectory(
+                            cur_state,
+                            c_traj,
+                            velocity_scaling_factor=speed,
+                            acceleration_scaling_factor=speed,
+                        )
+                    except TypeError:
+                        traj = self.group.retime_trajectory(cur_state, c_traj, speed)
+                    success = bool(traj and len(traj.joint_trajectory.points) >= 2)
+                    plan_mode = "cartesian"
+                    if success:
+                        disp = DisplayTrajectory()
+                        disp.trajectory_start = cur_state
+                        disp.trajectory.append(traj)
+                        self._disp_pub.publish(disp)
+            except Exception as exc:
+                rospy.logwarn("compute_cartesian_path fallback to joint plan: %s", exc)
+                success = False
+
+            if not success:
+                # 回退关节空间规划，但后面仍由四重安全检查严格拦截任何大摆幅/甩臂
+                self.group.set_pose_target(target)
+                plan_res = self.group.plan()
+                if isinstance(plan_res, tuple):
+                    success, traj = bool(plan_res[0]), plan_res[1]
+                else:
+                    traj = plan_res
+                    success = bool(traj and len(traj.joint_trajectory.points) > 0)
+                plan_mode = "joint"
 
             self.group.clear_pose_targets()
             if not success or not traj.joint_trajectory.points:
                 return {"ok": False, "error": "MoveIt 规划失败（目标不可达或碰撞受限）"}
+
+            # 四重安全拦截（防全零、防起点错位、防 IK 甩臂、防角速度超限）
+            safety_err = self._validate_trajectory(traj, cur_joints)
+            if safety_err:
+                return {"ok": False, "error": safety_err}
 
             plan_id = uuid.uuid4().hex[:8]
             self._pending_plan = traj
@@ -245,6 +345,7 @@ class MoveItBridge:
             return {
                 "ok": True,
                 "plan_id": plan_id,
+                "plan_mode": plan_mode,
                 "points": len(traj.joint_trajectory.points),
                 "distance_mm": round(dist * 1000.0, 1),
                 "speed_scale": speed,
@@ -268,6 +369,14 @@ class MoveItBridge:
                 self._pending_plan_id = None
                 return {"ok": False, "error": "规划已超过 60 秒过期，请重新规划"}
 
+            # 执行前再次核对真机当前位置与轨迹起点一致（防止规划后机械臂被挪动或驱动漂移导致惊跳）
+            cur_joints = [float(v) for v in self.group.get_current_joint_values()]
+            safety_err = self._validate_trajectory(self._pending_plan, cur_joints)
+            if safety_err:
+                self._pending_plan = None
+                self._pending_plan_id = None
+                return {"ok": False, "error": f"执行前安全复检未通过：{safety_err}"}
+
             traj = self._pending_plan
             self._pending_plan = None
             self._pending_plan_id = None
@@ -275,10 +384,10 @@ class MoveItBridge:
 
         try:
             ok = bool(self.group.execute(traj, wait=True))
-            self.group.stop()
-            return {"ok": ok, "executed_plan_id": plan_id}
+            if not ok:
+                return {"ok": False, "executed_plan_id": plan_id, "error": "MoveIt 执行返回 False（请检查终端 2/3 日志）"}
+            return {"ok": True, "executed_plan_id": plan_id}
         except Exception as exc:
-            self.group.stop()
             return {"ok": False, "error": f"执行异常: {exc}"}
         finally:
             with self._lock:
@@ -330,12 +439,16 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
-        if path in ("/", "/health"):
-            self._send_json(200, BRIDGE.get_health())
-        elif path == "/state":
-            self._send_json(200, BRIDGE.get_state())
-        else:
-            self._send_json(404, {"ok": False, "error": "not found"})
+        try:
+            if path in ("/", "/health"):
+                self._send_json(200, BRIDGE.get_health())
+            elif path == "/state":
+                self._send_json(200, BRIDGE.get_state())
+            else:
+                self._send_json(404, {"ok": False, "error": "not found"})
+        except Exception as exc:
+            rospy.logerr("GET %s error: %s", path, exc)
+            self._send_json(500, {"ok": False, "error": f"桥接内部异常: {exc}"})
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
@@ -345,17 +458,21 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": f"JSON 解析失败: {exc}"})
             return
 
-        if path == "/plan":
-            res = BRIDGE.plan_pose(data)
-            self._send_json(200 if res.get("ok") else 400, res)
-        elif path == "/execute":
-            res = BRIDGE.execute_plan(str(data.get("plan_id", "")))
-            self._send_json(200 if res.get("ok") else 400, res)
-        elif path == "/stop":
-            res = BRIDGE.stop()
-            self._send_json(200, res)
-        else:
-            self._send_json(404, {"ok": False, "error": "not found"})
+        try:
+            if path == "/plan":
+                res = BRIDGE.plan_pose(data)
+                self._send_json(200 if res.get("ok") else 400, res)
+            elif path == "/execute":
+                res = BRIDGE.execute_plan(str(data.get("plan_id", "")))
+                self._send_json(200 if res.get("ok") else 400, res)
+            elif path == "/stop":
+                res = BRIDGE.stop()
+                self._send_json(200, res)
+            else:
+                self._send_json(404, {"ok": False, "error": "not found"})
+        except Exception as exc:
+            rospy.logerr("POST %s error: %s", path, exc)
+            self._send_json(500, {"ok": False, "error": f"桥接内部异常: {exc}"})
 
 
 def main() -> None:

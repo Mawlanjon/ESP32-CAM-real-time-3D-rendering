@@ -559,12 +559,17 @@ class TableWorkspace:
 
         return vis, status
 
-    def render_jpeg_for_frame(self, frame_bgr: np.ndarray, seq: int) -> bytes:
-        """带帧号缓存的渲染，避免多个浏览器标签重复算 ArUco。"""
+    def render_jpeg_for_frame(self, frame_bgr: np.ndarray, seq: int, post_draw=None) -> bytes:
+        """带帧号缓存的渲染，避免多个浏览器标签重复算 ArUco；可选 post_draw 叠加 L4 检测框。"""
         with self._lock:
             if seq >= 0 and seq == self._last_frame_seq and self._latest_overlay_jpeg:
                 return self._latest_overlay_jpeg
-        vis, _ = self.process_frame(frame_bgr, draw_overlay=True)
+        vis, status = self.process_frame(frame_bgr, draw_overlay=True)
+        if post_draw is not None:
+            try:
+                post_draw(frame_bgr, vis, status)
+            except Exception as exc:
+                logger.debug("post_draw 异常: %s", exc)
         ok, enc = cv2.imencode(".jpg", vis, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY])
         if not ok:
             return b""

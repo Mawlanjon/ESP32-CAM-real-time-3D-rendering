@@ -292,7 +292,7 @@
       font-size: 12px;
       color: var(--muted);
     }
-    input[type="number"], input[type="text"] {
+    input[type="number"], input[type="text"], select {
       width: 100%;
       padding: 6px 8px;
       border-radius: 6px;
@@ -300,6 +300,31 @@
       background: #0b111b;
       color: var(--text);
       font-size: 12px;
+    }
+    .obj-list {
+      margin-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 170px;
+      overflow-y: auto;
+    }
+    .obj-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      background: #0d1420;
+      border: 1px solid #1d2a3d;
+      border-radius: 7px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    .obj-row button {
+      flex: 0 0 auto;
+      min-width: 72px;
+      padding: 4px 8px;
     }
     .check-row {
       display: flex;
@@ -450,6 +475,34 @@
     </section>
 
     <aside class="side-col">
+      <!-- L4 桌面物体自动识别 -->
+      <div class="card">
+        <h3>L4 桌面物体识别 <span id="l4Badge" class="pill">未开启</span></h3>
+        <div class="form-grid">
+          <label class="field">识别模式
+            <select id="selL4Mode">
+              <option value="color">色块识别（免模型秒开）</option>
+              <option value="yolo">YOLOv8-seg 通用物体</option>
+            </select>
+          </label>
+          <label class="field" id="wrapL4Color">目标颜色
+            <select id="selL4Color">
+              <option value="any">任意彩色物体</option>
+              <option value="red">红色</option>
+              <option value="green">绿色</option>
+              <option value="blue">蓝色</option>
+              <option value="yellow">黄色</option>
+            </select>
+          </label>
+        </div>
+        <div class="btn-row">
+          <button id="btnL4Toggle" class="primary">开启 L4 识别</button>
+          <button id="btnL4AimFirst">瞄准 #1 目标</button>
+        </div>
+        <div id="l4Hint" class="coord-sub" style="margin-top:6px;">在标定垫上放个彩色物体（或日常物品），点「瞄准预览」→ RViz 确认后执行。</div>
+        <div id="l4List" class="obj-list"></div>
+      </div>
+
       <!-- L0 机械臂状态与点动 -->
       <div class="card">
         <h3>L0 机械臂实时状态 (MoveIt) <span id="jointFreshTag" class="pill">--</span></h3>
@@ -565,6 +618,15 @@
     const historyList = document.getElementById("historyList");
     const btnClearHistory = document.getElementById("btnClearHistory");
 
+    const l4Badge = document.getElementById("l4Badge");
+    const selL4Mode = document.getElementById("selL4Mode");
+    const selL4Color = document.getElementById("selL4Color");
+    const wrapL4Color = document.getElementById("wrapL4Color");
+    const btnL4Toggle = document.getElementById("btnL4Toggle");
+    const btnL4AimFirst = document.getElementById("btnL4AimFirst");
+    const l4Hint = document.getElementById("l4Hint");
+    const l4List = document.getElementById("l4List");
+
     const tcpX = document.getElementById("tcpX");
     const tcpY = document.getElementById("tcpY");
     const tcpZ = document.getElementById("tcpZ");
@@ -596,6 +658,8 @@
 
     let tableStatus = null;
     let armStatus = null;
+    let l4Status = null;
+    let l4Init = false;
     let cfgInitialized = false;
     let armUrlInitialized = false;
     let interactMode = "measure"; // "measure" | "point"
@@ -727,6 +791,115 @@
     });
     stageWrap.addEventListener("mouseleave", () => { hoverPx = null; redrawOverlay(); });
 
+    async function planToTablePoint(x_mm, y_mm, tagLabel = "") {
+      setArmLog(`正在规划${tagLabel ? " [" + tagLabel + "]" : ""} 桌面 (${x_mm.toFixed(1)}, ${y_mm.toFixed(1)}) mm...`);
+      const res = await fetch("/api/arm/plan_table", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          x_mm,
+          y_mm,
+          z_offset_mm: parseFloat(inHoverZ.value) || 40.0,
+          speed_scale: parseFloat(inSpeed.value) || 0.05,
+        }),
+      }).then(r => r.json());
+      if (res.ok) {
+        showPendingPlan(res);
+        setArmLog("规划成功！请先看 RViz 预览路径，确认无碰撞后点「确认执行」。", "ok");
+      } else {
+        hidePendingPlan();
+        setArmLog(`规划失败：${res.error || "未知错误"}`, "err");
+      }
+      await pollArm();
+    }
+
+    async function pushL4Config(patch) {
+      const res = await fetch("/api/l4/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      }).then(r => r.json());
+      applyL4Status(res);
+    }
+
+    btnL4Toggle.addEventListener("click", () => {
+      const next = !(l4Status && l4Status.enabled);
+      pushL4Config({ enabled: next, mode: selL4Mode.value, color: selL4Color.value });
+    });
+    selL4Mode.addEventListener("change", () => {
+      wrapL4Color.style.opacity = selL4Mode.value === "color" ? "1" : "0.4";
+      pushL4Config({ mode: selL4Mode.value });
+    });
+    selL4Color.addEventListener("change", () => {
+      pushL4Config({ color: selL4Color.value });
+    });
+    btnL4AimFirst.addEventListener("click", () => {
+      if (!l4Status || !l4Status.objects || l4Status.objects.length === 0) {
+        setArmLog("L4 暂未识别到桌面目标（请确认已开启 L4 且完成了 L1 标定）", "err");
+        return;
+      }
+      const o = l4Status.objects[0];
+      pins = [{ u: o.u, v: o.v, x_mm: o.x_mm, y_mm: o.y_mm, kind: "target" }];
+      redrawOverlay();
+      planToTablePoint(o.x_mm, o.y_mm, `#1 ${o.label}`);
+    });
+
+    function applyL4Status(st) {
+      l4Status = st;
+      if (!l4Init) {
+        selL4Mode.value = st.mode || "color";
+        selL4Color.value = st.color || "any";
+        wrapL4Color.style.opacity = selL4Mode.value === "color" ? "1" : "0.4";
+        l4Init = true;
+      }
+      if (st.enabled) {
+        l4Badge.textContent = `已开启 (${st.count} 个)`;
+        l4Badge.className = "pill ok";
+        btnL4Toggle.textContent = "关闭 L4 识别";
+        btnL4Toggle.className = "locked";
+      } else {
+        l4Badge.textContent = "未开启";
+        l4Badge.className = "pill";
+        btnL4Toggle.textContent = "开启 L4 识别";
+        btnL4Toggle.className = "primary";
+      }
+
+      if (st.mode === "yolo" && !st.yolo_ready) {
+        l4Hint.textContent = "提示：当前启动时关闭了 YOLO（YOLO_ENABLED=0），请用 YOLO_ENABLED=1 重启 run.py 或切回「色块识别」。";
+      } else {
+        l4Hint.textContent = "在标定垫上放个物体，点「瞄准预览」→ RViz 确认后点「确认执行」。";
+      }
+
+      if (!st.enabled || !st.objects || st.objects.length === 0) {
+        l4List.innerHTML = st.enabled ? '<div class="coord-sub">工作区内暂未检测到目标</div>' : "";
+        return;
+      }
+      l4List.innerHTML = st.objects.map((o) => `
+        <div class="obj-row">
+          <div>
+            <b>#${o.rank} ${o.label}</b>
+            <div class="coord-sub">(${o.x_mm.toFixed(1)}, ${o.y_mm.toFixed(1)}) mm${o.source === "yolo" ? ` · ${(o.conf*100).toFixed(0)}%` : ` · ${o.area_px}px`}</div>
+          </div>
+          <button class="primary" onclick="window.__aimL4(${o.rank - 1})">瞄准预览</button>
+        </div>
+      `).join("");
+    }
+
+    window.__aimL4 = (idx) => {
+      if (!l4Status || !l4Status.objects || !l4Status.objects[idx]) return;
+      const o = l4Status.objects[idx];
+      pins = [{ u: o.u, v: o.v, x_mm: o.x_mm, y_mm: o.y_mm, kind: "target" }];
+      redrawOverlay();
+      planToTablePoint(o.x_mm, o.y_mm, `#${o.rank} ${o.label}`);
+    };
+
+    async function pollL4() {
+      try {
+        const st = await fetch("/api/l4/status").then(r => r.json());
+        applyL4Status(st);
+      } catch (e) {}
+    }
+
     stageWrap.addEventListener("click", async (e) => {
       const pt = eventToImagePx(e);
       if (!pt) return;
@@ -742,24 +915,7 @@
       } else {
         pins = [{ u: pt.u, v: pt.v, x_mm: mm.x, y_mm: mm.y, kind: "target" }];
         redrawOverlay();
-        setArmLog(`正在向 MoveIt 规划桌面目标 (${mm.x.toFixed(1)}, ${mm.y.toFixed(1)}) mm...`);
-        const res = await fetch("/api/arm/plan_table", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            x_mm: mm.x,
-            y_mm: mm.y,
-            z_offset_mm: parseFloat(inHoverZ.value) || 40.0,
-            speed_scale: parseFloat(inSpeed.value) || 0.05,
-          }),
-        }).then(r => r.json());
-        if (res.ok) {
-          showPendingPlan(res);
-          setArmLog("规划成功！请先看 RViz 预览路径，确认无碰撞后点「确认执行」。", "ok");
-        } else {
-          hidePendingPlan();
-          setArmLog(`规划失败：${res.error || "未知错误"}`, "err");
-        }
+        await planToTablePoint(mm.x, mm.y, "L3点击");
       }
     });
 
@@ -1011,8 +1167,10 @@
     });
     pollTable();
     pollArm();
+    pollL4();
     setInterval(pollTable, 350);
     setInterval(pollArm, 500);
+    setInterval(pollL4, 450);
   </script>
 </body>
 </html>

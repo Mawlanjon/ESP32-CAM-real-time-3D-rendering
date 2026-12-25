@@ -20,6 +20,7 @@ from .config import (
     WS_PUSH_HZ,
 )
 from .detector import VisionDetector
+from .table_objects import TableObjectDetector
 from .table_workspace import TableWorkspace, generate_printable_mat_png
 from .vehicle_bridge import VehicleBridge
 
@@ -34,6 +35,7 @@ camera_stream = ESP32CameraStream(ESP32_STREAM_URL)
 vision_detector = VisionDetector(camera_stream)
 vehicle_bridge = VehicleBridge()
 table_workspace = TableWorkspace()
+table_objects = TableObjectDetector()
 arm_bridge = ArmBridge(ARM_BRIDGE_URL)
 
 
@@ -84,6 +86,13 @@ class ArmExecuteRequest(BaseModel):
 
 class ArmCalibRecordRequest(BaseModel):
     slot: str  # "p0" | "p1" | "p2"
+
+
+class L4ConfigRequest(BaseModel):
+    enabled: bool | None = None
+    mode: str | None = None        # "color" | "yolo"
+    color: str | None = None       # "any" | "red" | "green" | "blue" | "yellow"
+    min_area_px: int | None = None
 
 
 @asynccontextmanager
@@ -272,6 +281,27 @@ async def api_arm_calib_clear() -> JSONResponse:
     return JSONResponse(res)
 
 
+# ===================== L4 桌面物体识别 API =====================
+
+@app.get("/api/l4/status")
+async def api_l4_status() -> JSONResponse:
+    st = table_objects.get_status()
+    st["yolo_ready"] = vision_detector._model is not None
+    return JSONResponse(st)
+
+
+@app.post("/api/l4/config")
+async def api_l4_config(req: L4ConfigRequest) -> JSONResponse:
+    st = table_objects.update_config(
+        enabled=req.enabled,
+        mode=req.mode,
+        color=req.color,
+        min_area_px=req.min_area_px,
+    )
+    st["yolo_ready"] = vision_detector._model is not None
+    return JSONResponse(st)
+
+
 @app.get("/api/table/pixel_to_mm")
 async def api_table_pixel_to_mm(
     u: float = Query(..., description="图像像素 X (0 ~ frame_w)"),
@@ -347,12 +377,18 @@ async def _mjpeg_generator(mode: str = "rgb") -> AsyncGenerator[bytes, None]:
         elif mode == "clean":
             jpeg = vision_detector.get_latest_clean_jpeg()
         elif mode == "table":
+            def _post_draw_l4(raw_bgr, vis_bgr, ws_status):
+                yolo_t = vision_detector.get_perception_snapshot().get("targets", [])
+                table_objects.process_and_draw(raw_bgr, vis_bgr, table_workspace, ws_status, yolo_t)
+
             clean_frame, clean_seq, clean_conn = vision_detector.get_latest_clean_frame()
             if clean_frame is not None and clean_conn:
-                jpeg = table_workspace.render_jpeg_for_frame(clean_frame, clean_seq)
+                jpeg = table_workspace.render_jpeg_for_frame(clean_frame, clean_seq, post_draw=_post_draw_l4)
             else:
                 raw_frame, raw_seq, raw_conn = camera_stream.get_latest_frame()
-                jpeg = table_workspace.render_jpeg_for_frame(raw_frame, raw_seq if raw_conn else -1)
+                jpeg = table_workspace.render_jpeg_for_frame(
+                    raw_frame, raw_seq if raw_conn else -1, post_draw=_post_draw_l4
+                )
         else:
             jpeg = vision_detector.get_latest_jpeg()
         if jpeg:

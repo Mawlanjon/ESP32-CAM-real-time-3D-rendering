@@ -27,6 +27,7 @@ from .config import (
     YOLO_ENABLED,
     YOLO_IMG_SIZE,
     YOLO_IOU_THRESHOLD,
+    YOLO_MODEL_PATH,
     YOLO_SEG_MODEL_PATH,
 )
 from .depth_engine import DepthEngine
@@ -163,12 +164,17 @@ class VisionDetector:
             self.depth_engine.load(preferred_device="cpu")
             return
 
+        import os
         import torch
         from ultralytics import YOLO
 
+        env_model = os.getenv("YOLO_MODEL_PATH", "").strip()
         seg_path = Path(YOLO_SEG_MODEL_PATH)
         det_path = BASE_DIR / "yolov8n.pt"
-        if seg_path.exists() and seg_path.stat().st_size > 1_000_000:
+        if env_model:
+            model_path = env_model
+            self._is_seg_model = "seg" in Path(env_model).name.lower()
+        elif seg_path.exists() and seg_path.stat().st_size > 1_000_000:
             model_path = str(seg_path)
             self._is_seg_model = True
         else:
@@ -374,6 +380,8 @@ class VisionDetector:
                                 color = CLASS_COLOR_MAP.get(sem_gid, (255, 200, 90))
 
                                 inst_mask_grid = None
+                                mask_cx = 0.5 * (x1 + x2)
+                                mask_cy = 0.5 * (y1 + y2)
                                 if masks_data is not None and idx < len(masks_data):
                                     m_raw = masks_data[idx]
                                     m_grid = cv2.resize(
@@ -392,6 +400,10 @@ class VisionDetector:
                                     m_vis = cv2.resize(
                                         m_raw, (img_w, img_h), interpolation=cv2.INTER_NEAREST
                                     ) > 0.5
+                                    ys, xs = np.nonzero(m_vis)
+                                    if xs.size > 0:
+                                        mask_cx = float(xs.mean())
+                                        mask_cy = float(ys.mean())
                                     overlay[m_vis] = color
                                     has_overlay = True
                                 else:
@@ -419,6 +431,8 @@ class VisionDetector:
                                         "z": z_m,
                                         "width": w_m,
                                         "height": h_m,
+                                        "cx_px": round(mask_cx, 1),
+                                        "cy_px": round(mask_cy, 1),
                                         "bbox": [
                                             round(max(0.0, min(1.0, x1 / img_w)), 4),
                                             round(max(0.0, min(1.0, y1 / img_h)), 4),
