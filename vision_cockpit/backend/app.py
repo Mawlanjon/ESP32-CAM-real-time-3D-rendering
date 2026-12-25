@@ -82,6 +82,19 @@ class ArmPlanTableRequest(BaseModel):
     speed_scale: float = 0.05
 
 
+class TablePoint2D(BaseModel):
+    x_mm: float
+    y_mm: float
+    z_offset_mm: float | None = None
+
+
+class ArmPlanTablePathRequest(BaseModel):
+    points: list[TablePoint2D]
+    z_offset_mm: float = 40.0
+    speed_scale: float = 0.05
+    name: str = "自由画线"
+
+
 class ArmExecuteRequest(BaseModel):
     plan_id: str
 
@@ -233,6 +246,61 @@ async def api_arm_plan_table(req: ArmPlanTableRequest) -> JSONResponse:
     else:
         detail = f"桌面 ({req.x_mm:.1f}, {req.y_mm:.1f}) mm 失败: {res.get('error')}"
     arm_bridge.append_history("L3 规划", ok, detail, {"plan_id": res.get("plan_id")})
+    return JSONResponse(res, status_code=200 if ok else 400)
+
+
+@app.post("/api/arm/plan_table_path")
+async def api_arm_plan_table_path(req: ArmPlanTablePathRequest) -> JSONResponse:
+    if len(req.points) < 2:
+        return JSONResponse({"ok": False, "error": "请至少画 2 个点"}, status_code=400)
+
+    st_tbl = table_workspace.get_status()
+    margin = 25.0
+    # 抽稀：保留 3D 间距 >= 8mm 的路点，最多 45 个点
+    def _pt_z(p: TablePoint2D) -> float:
+        return p.z_offset_mm if p.z_offset_mm is not None else req.z_offset_mm
+
+    filtered: list[TablePoint2D] = [req.points[0]]
+    for pt in req.points[1:]:
+        prev = filtered[-1]
+        d3 = (
+            (pt.x_mm - prev.x_mm) ** 2
+            + (pt.y_mm - prev.y_mm) ** 2
+            + (_pt_z(pt) - _pt_z(prev)) ** 2
+        ) ** 0.5
+        if d3 >= 8.0:
+            filtered.append(pt)
+    if filtered[-1] != req.points[-1]:
+        filtered.append(req.points[-1])
+    if len(filtered) > 45:
+        idxs = [int(round(i * (len(filtered) - 1) / 44)) for i in range(45)]
+        filtered = [filtered[i] for i in idxs]
+
+    waypoints = []
+    for pt in filtered:
+        if not (-margin <= pt.x_mm <= st_tbl["width_mm"] + margin and -margin <= pt.y_mm <= st_tbl["height_mm"] + margin):
+            err_msg = f"路径点 ({pt.x_mm:.1f}, {pt.y_mm:.1f})mm 超出安全工作区范围"
+            arm_bridge.append_history("画线规划", False, err_msg)
+            return JSONResponse({"ok": False, "error": err_msg}, status_code=400)
+        pose, err = arm_bridge.table_to_base_pose(pt.x_mm, pt.y_mm, _pt_z(pt))
+        if err or pose is None:
+            arm_bridge.append_history("画线规划", False, err or "坐标变换失败")
+            return JSONResponse({"ok": False, "error": err or "坐标变换失败"}, status_code=400)
+        waypoints.append(pose)
+
+    res = await asyncio.to_thread(
+        arm_bridge.plan_path,
+        {"waypoints": waypoints, "speed_scale": req.speed_scale},
+    )
+    ok = bool(res.get("ok"))
+    if ok:
+        detail = (
+            f"[{req.name}] {len(waypoints)} 路点 (+{req.z_offset_mm:.0f}mm) | "
+            f"总长 {res.get('distance_mm', '--')} mm | 限速 {res.get('speed_scale', '--')}"
+        )
+    else:
+        detail = f"[{req.name}] 失败: {res.get('error')}"
+    arm_bridge.append_history("画线规划", ok, detail, {"plan_id": res.get("plan_id")})
     return JSONResponse(res, status_code=200 if ok else 400)
 
 

@@ -134,6 +134,20 @@
       color: #fff;
       font-weight: 600;
     }
+    .draw-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+      padding: 8px 10px;
+      background: #0d1420;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 8px;
+    }
+    .draw-bar.visible { display: flex; }
+    .draw-bar button { flex: 0 0 auto; min-width: auto; padding: 5px 10px; }
     .stage-wrap {
       position: relative;
       width: 100%;
@@ -445,13 +459,28 @@
       <div class="mode-bar">
         <div class="seg-group">
           <button id="modeMeasure" class="seg-btn active">L1 测距模式</button>
-          <button id="modePoint" class="seg-btn">L3 点哪指哪（先预览再动）</button>
+          <button id="modePoint" class="seg-btn">L3 点哪指哪</button>
+          <button id="modeDraw" class="seg-btn">画线轨迹 ✍️</button>
         </div>
         <div style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted);">
           <span>悬停高度 Z (mm):</span>
           <input type="number" id="inHoverZ" value="40" min="10" max="300" step="5" style="width:72px;" />
           <span>限速:</span>
           <input type="number" id="inSpeed" value="0.05" min="0.01" max="0.20" step="0.01" style="width:66px;" />
+        </div>
+      </div>
+
+      <div id="drawBar" class="draw-bar">
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <span class="coord-sub">在画面按住左键画线，或选预设：</span>
+          <button id="btnPresetCircle">画圆 ⭕</button>
+          <button id="btnPresetSquare">正方形 ⬜</button>
+          <button id="btnPresetStar">五角星 ⭐</button>
+          <button id="btnPreset67">67 🤭</button>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button id="btnPlanDraw" class="primary">规划轨迹预览</button>
+          <button id="btnClearDraw" class="danger">清除画线</button>
         </div>
       </div>
 
@@ -639,6 +668,14 @@
 
     const modeMeasure = document.getElementById("modeMeasure");
     const modePoint = document.getElementById("modePoint");
+    const modeDraw = document.getElementById("modeDraw");
+    const drawBar = document.getElementById("drawBar");
+    const btnPresetCircle = document.getElementById("btnPresetCircle");
+    const btnPresetSquare = document.getElementById("btnPresetSquare");
+    const btnPresetStar = document.getElementById("btnPresetStar");
+    const btnPreset67 = document.getElementById("btnPreset67");
+    const btnPlanDraw = document.getElementById("btnPlanDraw");
+    const btnClearDraw = document.getElementById("btnClearDraw");
     const inHoverZ = document.getElementById("inHoverZ");
     const inSpeed = document.getElementById("inSpeed");
 
@@ -703,9 +740,12 @@
     let l5Init = false;
     let cfgInitialized = false;
     let armUrlInitialized = false;
-    let interactMode = "measure"; // "measure" | "point"
+    let interactMode = "measure"; // "measure" | "point" | "draw"
     let hoverPx = null;
     let pins = [];
+    let drawPts = []; // [{u, v, x_mm, y_mm}]
+    let drawName = "自由画线";
+    let isDrawing = false;
     let pendingPlanId = null;
 
     function setArmLog(text, kind = "") {
@@ -730,15 +770,134 @@
       planBanner.classList.remove("visible");
     }
 
-    modeMeasure.addEventListener("click", () => {
-      interactMode = "measure";
-      modeMeasure.classList.add("active");
-      modePoint.classList.remove("active");
-    });
-    modePoint.addEventListener("click", () => {
-      interactMode = "point";
-      modePoint.classList.add("active");
-      modeMeasure.classList.remove("active");
+    function setInteractMode(m) {
+      interactMode = m;
+      modeMeasure.classList.toggle("active", m === "measure");
+      modePoint.classList.toggle("active", m === "point");
+      modeDraw.classList.toggle("active", m === "draw");
+      drawBar.classList.toggle("visible", m === "draw");
+      redrawOverlay();
+    }
+    modeMeasure.addEventListener("click", () => setInteractMode("measure"));
+    modePoint.addEventListener("click", () => setInteractMode("point"));
+    modeDraw.addEventListener("click", () => setInteractMode("draw"));
+
+    function invert3x3(m) {
+      if (!m) return null;
+      const [[a, b, c], [d, e, f], [g, h, i]] = m;
+      const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+      const D = -(b * i - c * h), E = a * i - c * g, F = -(a * h - b * g);
+      const G = b * f - c * e, H = -(a * f - c * d), I = a * e - b * d;
+      const det = a * A + b * B + c * C;
+      if (Math.abs(det) < 1e-12) return null;
+      return [
+        [A / det, D / det, G / det],
+        [B / det, E / det, H / det],
+        [C / det, F / det, I / det],
+      ];
+    }
+
+    function loadPresetShape(kind) {
+      if (!tableStatus || !tableStatus.H_px_to_mm) {
+        setArmLog("请先完成 L1 桌面 ArUco 标定", "err");
+        return;
+      }
+      const Hinv = invert3x3(tableStatus.H_px_to_mm);
+      if (!Hinv) return;
+      const cx = (tableStatus.width_mm || 220) * 0.5;
+      const cy = (tableStatus.height_mm || 140) * 0.5;
+      const mmPts = [];
+
+      if (kind === "circle") {
+        drawName = "预设画圆";
+        const r = Math.min(36, cy * 0.55);
+        for (let i = 0; i <= 24; i++) {
+          const ang = (i / 24) * Math.PI * 2;
+          mmPts.push([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]);
+        }
+      } else if (kind === "square") {
+        drawName = "预设正方形";
+        const h = Math.min(35, cy * 0.55);
+        mmPts.push([cx - h, cy - h], [cx + h, cy - h], [cx + h, cy + h], [cx - h, cy + h], [cx - h, cy - h]);
+      } else if (kind === "star") {
+        drawName = "预设五角星";
+        const r = Math.min(42, cy * 0.62);
+        const order = [0, 2, 4, 1, 3, 0];
+        order.forEach((k) => {
+          const ang = Math.PI / 2 + (k * 2 * Math.PI) / 5;
+          mmPts.push([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]);
+        });
+      } else if (kind === "67") {
+        drawName = "67 + 空中掂量摇摆";
+        const s = Math.min(1.0, (cy * 0.72) / 32.0);
+        const baseZ = parseFloat(inHoverZ.value) || 40.0;
+        const airZ = Math.min(220.0, baseZ + 65.0);
+        // 1) 平面写出 67
+        const rel = [
+          [-12, 28], [-28, 32], [-42, 22], [-46, 2], [-44, -18],
+          [-32, -30], [-16, -26], [-10, -12], [-16, 2], [-32, 4], [-40, -6],
+          [8, 30], [46, 30], [18, -30],
+        ];
+        rel.forEach(([dx, dy]) => mmPts.push([cx + dx * s, cy + dy * s, baseZ]));
+        // 2) 抬到空中做 3 组「6-7 掂量跷跷板」节奏摇摆
+        mmPts.push([cx, cy, airZ]);
+        for (let k = 0; k < 3; k++) {
+          mmPts.push([cx - 38 * s, cy, airZ - 22]);
+          mmPts.push([cx + 38 * s, cy, airZ + 22]);
+          mmPts.push([cx + 38 * s, cy, airZ - 22]);
+          mmPts.push([cx - 38 * s, cy, airZ + 22]);
+        }
+        mmPts.push([cx, cy, airZ + 10]);
+      }
+
+      drawPts = mmPts.map((item) => {
+        const xm = item[0], ym = item[1], zm = item.length > 2 ? item[2] : null;
+        const px = applyHomography(Hinv, xm, ym);
+        return { u: px ? px.x : 0, v: px ? px.y : 0, x_mm: xm, y_mm: ym, z_offset_mm: zm };
+      });
+      setArmLog(
+        `已生成 [${drawName}]（${drawPts.length} 点），${kind === "67" ? "建议把限速调到 0.15~0.20 更有节奏感！" : ""}点「规划轨迹预览」查看！`,
+        "ok"
+      );
+      redrawOverlay();
+    }
+
+    btnPresetCircle.addEventListener("click", () => loadPresetShape("circle"));
+    btnPresetSquare.addEventListener("click", () => loadPresetShape("square"));
+    btnPresetStar.addEventListener("click", () => loadPresetShape("star"));
+    btnPreset67.addEventListener("click", () => loadPresetShape("67"));
+    btnClearDraw.addEventListener("click", () => { drawPts = []; redrawOverlay(); });
+
+    btnPlanDraw.addEventListener("click", async () => {
+      if (drawPts.length < 2) {
+        setArmLog("请先在画面上画线或选择一个预设图形", "err");
+        return;
+      }
+      setArmLog(`正在向 MoveIt 规划 [${drawName}] 连续轨迹（${drawPts.length} 点）...`);
+      const res = await fetch("/api/arm/plan_table_path", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: drawName,
+          points: drawPts.map((p) => {
+            const obj = { x_mm: p.x_mm, y_mm: p.y_mm };
+            if (p.z_offset_mm !== null && p.z_offset_mm !== undefined) {
+              obj.z_offset_mm = p.z_offset_mm;
+            }
+            return obj;
+          }),
+          z_offset_mm: parseFloat(inHoverZ.value) || 40.0,
+          speed_scale: parseFloat(inSpeed.value) || 0.05,
+        }),
+      }).then((r) => r.json());
+      if (res.ok) {
+        showPendingPlan(res);
+        setArmLog(`[${drawName}] 规划成功（${res.waypoints_count} 路点，总长 ${res.distance_mm} mm）！看 RViz 预览后点「确认执行」。`, "ok");
+      } else {
+        hidePendingPlan();
+        setArmLog(`画线规划失败：${res.error || "未知错误"}`, "err");
+      }
+      await pollArm();
     });
 
     function applyHomography(H, u, v) {
@@ -806,6 +965,27 @@
         ctx.fillText(`${tag} (${p.x_mm.toFixed(1)}, ${p.y_mm.toFixed(1)})`, cx + 8, cy - 6);
       });
 
+      // 绘制 L5.5 画线轨迹
+      if (drawPts.length >= 2) {
+        ctx.strokeStyle = "#22d3ee";
+        ctx.lineWidth = 3;
+        ctx.lineJoin = "round";
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        drawPts.forEach((p, idx) => {
+          if (idx === 0) ctx.moveTo(p.u * sx, p.v * sy);
+          else ctx.lineTo(p.u * sx, p.v * sy);
+        });
+        ctx.stroke();
+
+        const sPt = drawPts[0];
+        const ePt = drawPts[drawPts.length - 1];
+        ctx.fillStyle = "#34d399";
+        ctx.beginPath(); ctx.arc(sPt.u * sx, sPt.v * sy, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#f472b6";
+        ctx.beginPath(); ctx.arc(ePt.u * sx, ePt.v * sy, 5, 0, Math.PI * 2); ctx.fill();
+      }
+
       if (hoverPx) {
         const cx = hoverPx.u * sx;
         const cy = hoverPx.v * sy;
@@ -818,6 +998,21 @@
       }
     }
 
+    stageWrap.addEventListener("mousedown", (e) => {
+      if (interactMode !== "draw" || e.button !== 0) return;
+      const pt = eventToImagePx(e);
+      if (!pt) return;
+      const mm = applyHomography(tableStatus && tableStatus.H_px_to_mm, pt.u, pt.v);
+      if (!mm) {
+        setArmLog("请先完成 L1 桌面 ArUco 标定再画线", "err");
+        return;
+      }
+      isDrawing = true;
+      drawName = "自由画线";
+      drawPts = [{ u: pt.u, v: pt.v, x_mm: mm.x, y_mm: mm.y }];
+      redrawOverlay();
+    });
+
     stageWrap.addEventListener("mousemove", (e) => {
       const pt = eventToImagePx(e);
       if (!pt) return;
@@ -825,12 +1020,19 @@
       const mm = applyHomography(tableStatus && tableStatus.H_px_to_mm, pt.u, pt.v);
       if (mm) {
         hoverCoord.textContent = `X = ${mm.x.toFixed(1)} mm,  Y = ${mm.y.toFixed(1)} mm`;
+        if (isDrawing && interactMode === "draw") {
+          const last = drawPts[drawPts.length - 1];
+          if (!last || Math.hypot(mm.x - last.x_mm, mm.y - last.y_mm) >= 6.0) {
+            drawPts.push({ u: pt.u, v: pt.v, x_mm: mm.x, y_mm: mm.y });
+          }
+        }
       } else {
         hoverCoord.textContent = "尚未标定（请把 ArUco 标定垫放进视野）";
       }
       redrawOverlay();
     });
-    stageWrap.addEventListener("mouseleave", () => { hoverPx = null; redrawOverlay(); });
+    window.addEventListener("mouseup", () => { isDrawing = false; });
+    stageWrap.addEventListener("mouseleave", () => { hoverPx = null; isDrawing = false; redrawOverlay(); });
 
     async function planToTablePoint(x_mm, y_mm, tagLabel = "") {
       setArmLog(`正在规划${tagLabel ? " [" + tagLabel + "]" : ""} 桌面 (${x_mm.toFixed(1)}, ${y_mm.toFixed(1)}) mm...`);
@@ -992,6 +1194,7 @@
     }
 
     stageWrap.addEventListener("click", async (e) => {
+      if (interactMode === "draw") return;
       const pt = eventToImagePx(e);
       if (!pt) return;
       const mm = applyHomography(tableStatus && tableStatus.H_px_to_mm, pt.u, pt.v);

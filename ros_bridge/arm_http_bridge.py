@@ -36,7 +36,7 @@ LISTEN_PORT = int(os.getenv("ARM_BRIDGE_PORT", "8088"))
 GROUP_NAME = os.getenv("ARM_GROUP_NAME", "manipulator_e3")
 
 DEFAULT_SPEED_SCALE = float(os.getenv("ARM_DEFAULT_SPEED", "0.05"))
-MAX_SPEED_SCALE = float(os.getenv("ARM_MAX_SPEED", "0.15"))
+MAX_SPEED_SCALE = float(os.getenv("ARM_MAX_SPEED", "0.20"))
 MAX_STEP_DISTANCE_M = float(os.getenv("ARM_MAX_STEP_M", "0.30"))
 MAX_REACH_XY_M = float(os.getenv("ARM_MAX_REACH_XY_M", "0.60"))
 MIN_Z_M = float(os.getenv("ARM_MIN_Z_M", "-0.05"))
@@ -47,8 +47,8 @@ PLAN_EXPIRE_SEC = 60.0
 # 防甩臂 / 防惊跳硬安全门槛
 MAX_JOINT_SWING_RAD = math.radians(float(os.getenv("ARM_MAX_JOINT_DELTA_DEG", "110.0")))
 MAX_START_MISMATCH_RAD = math.radians(1.5)   # 执行前起点偏差 > 1.5° 直接拒绝
-MAX_JOINT_VEL_RAD_S = float(os.getenv("ARM_MAX_JOINT_VEL", "0.45"))  # 约 25°/s 硬上限
-MAX_POINT_STEP_RAD = math.radians(3.5)       # 单插补点最大跳变 3.5°
+MAX_JOINT_VEL_RAD_S = float(os.getenv("ARM_MAX_JOINT_VEL", "0.85"))  # 约 48°/s，匹配 20% 限速
+MAX_POINT_STEP_RAD = math.radians(4.5)       # 单插补点最大跳变 4.5°
 
 
 class MoveItBridge:
@@ -159,7 +159,14 @@ class MoveItBridge:
                 "pending_target": self._pending_target if has_plan else None,
             }
 
-    def _validate_trajectory(self, traj, cur_joints: list) -> str:
+    def _compute_cartesian(self, waypoints: list, eef_step: float = 0.008):
+        """兼容 Noetic 新版 (waypoints, eef_step, avoid_collisions=True) 与旧版 (waypoints, eef_step, jump_threshold)。"""
+        try:
+            return self.group.compute_cartesian_path(waypoints, eef_step, True)
+        except Exception:
+            return self.group.compute_cartesian_path(waypoints, eef_step, 1.5)
+
+    def _validate_trajectory(self, traj, cur_joints: list, max_swing_rad: float = MAX_JOINT_SWING_RAD) -> str:
         """
         四重轨迹安全检查，返回空字符串表示通过，否则返回拒绝原因：
         1. 拒绝全零假状态
@@ -204,10 +211,10 @@ class MoveItBridge:
             prev_q = q
             prev_t = t
 
-        if max_swing > MAX_JOINT_SWING_RAD:
+        if max_swing > max_swing_rad:
             return (
                 f"检测到关节大角度翻转（最大摆幅 {math.degrees(max_swing):.1f}° > "
-                f"{math.degrees(MAX_JOINT_SWING_RAD):.0f}°），疑似 IK 甩臂，已拦截！"
+                f"{math.degrees(max_swing_rad):.0f}°），疑似 IK 甩臂，已拦截！"
             )
         if max_step > MAX_POINT_STEP_RAD:
             return f"检测到轨迹单步关节跳变 {math.degrees(max_step):.2f}°，存在超速风险，已拦截！"
@@ -293,7 +300,7 @@ class MoveItBridge:
             traj = None
             plan_mode = "joint"
             try:
-                c_traj, fraction = self.group.compute_cartesian_path([target], 0.008, 1.5)
+                c_traj, fraction = self._compute_cartesian([target], 0.008)
                 if fraction >= 0.98 and c_traj and len(c_traj.joint_trajectory.points) >= 2:
                     cur_state = self.robot.get_current_state()
                     try:
@@ -352,6 +359,121 @@ class MoveItBridge:
                 "current_pose": self._pose_to_dict(cur_pose),
                 "target_pose": self._pending_target,
                 "note": "已在 RViz 预览轨迹，肉眼确认无碰撞后再调用 /execute 执行",
+            }
+
+    def plan_path(self, req: dict) -> dict:
+        """多路点连续笛卡尔路径规划（供网页画线 / 预设图形复现使用）。"""
+        age = self._joint_age()
+        if age > JOINT_STALE_SEC:
+            return {"ok": False, "error": f"/joint_states 已超过 {age:.1f}s 未刷新，拒绝规划"}
+
+        raw_wps = req.get("waypoints") or []
+        if not isinstance(raw_wps, list) or len(raw_wps) < 2:
+            return {"ok": False, "error": "路径至少需要 2 个路点"}
+        if len(raw_wps) > 60:
+            return {"ok": False, "error": "路点数量过多（最多 60 个）"}
+
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "error": "机械臂正在执行动作，请等待完成或先急停"}
+
+            cur_pose: Pose = self.group.get_current_pose().pose
+            cur_joints = [float(v) for v in self.group.get_current_joint_values()]
+            waypoints = []
+            prev_xyz = (cur_pose.position.x, cur_pose.position.y, cur_pose.position.z)
+            total_dist = 0.0
+
+            for idx, wp in enumerate(raw_wps):
+                p = Pose()
+                p.position.x = float(wp["x"])
+                p.position.y = float(wp["y"])
+                p.position.z = float(wp["z"])
+                if all(k in wp and wp[k] is not None for k in ("qx", "qy", "qz", "qw")):
+                    qx, qy, qz, qw = float(wp["qx"]), float(wp["qy"]), float(wp["qz"]), float(wp["qw"])
+                    norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+                    if norm < 1e-6:
+                        return {"ok": False, "error": f"第 {idx+1} 个路点四元数无效"}
+                    p.orientation.x = qx / norm
+                    p.orientation.y = qy / norm
+                    p.orientation.z = qz / norm
+                    p.orientation.w = qw / norm
+                else:
+                    p.orientation = cur_pose.orientation
+
+                r_xy = math.hypot(p.position.x, p.position.y)
+                if r_xy > MAX_REACH_XY_M:
+                    return {"ok": False, "error": f"第 {idx+1} 个路点半径 {r_xy*1000:.1f}mm 超出安全上限"}
+                if p.position.z < MIN_Z_M or p.position.z > MAX_Z_M:
+                    return {"ok": False, "error": f"第 {idx+1} 个路点 Z={p.position.z*1000:.1f}mm 超出安全范围"}
+
+                seg = math.sqrt(
+                    (p.position.x - prev_xyz[0]) ** 2
+                    + (p.position.y - prev_xyz[1]) ** 2
+                    + (p.position.z - prev_xyz[2]) ** 2
+                )
+                total_dist += seg
+                prev_xyz = (p.position.x, p.position.y, p.position.z)
+                waypoints.append(p)
+
+            if total_dist > 1.5:
+                return {"ok": False, "error": f"总路径长度 {total_dist*1000:.0f}mm 超过上限 1500mm，请画小一点"}
+
+            speed = float(req.get("speed_scale", self._speed_scale))
+            speed = max(0.01, min(MAX_SPEED_SCALE, speed))
+            self._speed_scale = speed
+            self.group.set_max_velocity_scaling_factor(speed)
+            self.group.set_max_acceleration_scaling_factor(speed)
+            self.group.set_start_state_to_current_state()
+            self.group.clear_pose_targets()
+
+            c_traj, fraction = self._compute_cartesian(waypoints, 0.008)
+            if fraction < 0.95 or not c_traj or len(c_traj.joint_trajectory.points) < 2:
+                return {
+                    "ok": False,
+                    "error": f"连续笛卡尔路径规划完整度不足 ({fraction*100:.0f}%)，可能部分路径不可达或接近奇异点",
+                }
+
+            cur_state = self.robot.get_current_state()
+            try:
+                traj = self.group.retime_trajectory(
+                    cur_state,
+                    c_traj,
+                    velocity_scaling_factor=speed,
+                    acceleration_scaling_factor=speed,
+                )
+            except TypeError:
+                traj = self.group.retime_trajectory(cur_state, c_traj, speed)
+
+            if not traj or len(traj.joint_trajectory.points) < 2:
+                return {"ok": False, "error": "路径时间参数化失败"}
+
+            # 画圆/五角星允许稍大总摆幅 (150°)，但起点、步长与角速度安全锁同样严格生效
+            safety_err = self._validate_trajectory(traj, cur_joints, max_swing_rad=math.radians(150.0))
+            if safety_err:
+                return {"ok": False, "error": safety_err}
+
+            disp = DisplayTrajectory()
+            disp.trajectory_start = cur_state
+            disp.trajectory.append(traj)
+            self._disp_pub.publish(disp)
+
+            plan_id = uuid.uuid4().hex[:8]
+            self._pending_plan = traj
+            self._pending_plan_id = plan_id
+            self._pending_plan_ts = time.time()
+            self._pending_target = self._pose_to_dict(waypoints[-1])
+
+            return {
+                "ok": True,
+                "plan_id": plan_id,
+                "plan_mode": "cartesian_path",
+                "waypoints_count": len(waypoints),
+                "points": len(traj.joint_trajectory.points),
+                "distance_mm": round(total_dist * 1000.0, 1),
+                "speed_scale": speed,
+                "current_pose": self._pose_to_dict(cur_pose),
+                "target_pose": self._pending_target,
+                "note": "整条画线轨迹已在 RViz 预览，肉眼确认无碰撞后点「确认执行」",
             }
 
     def execute_plan(self, plan_id: str) -> dict:
@@ -461,6 +583,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         try:
             if path == "/plan":
                 res = BRIDGE.plan_pose(data)
+                self._send_json(200 if res.get("ok") else 400, res)
+            elif path == "/plan_path":
+                res = BRIDGE.plan_path(data)
                 self._send_json(200 if res.get("ok") else 400, res)
             elif path == "/execute":
                 res = BRIDGE.execute_plan(str(data.get("plan_id", "")))

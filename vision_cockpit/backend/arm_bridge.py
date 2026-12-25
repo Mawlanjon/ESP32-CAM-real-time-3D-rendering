@@ -169,8 +169,11 @@ class ArmBridge:
     def plan_pose(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         return self._request_json("POST", "/plan", payload=payload, timeout=8.0)
 
+    def plan_path(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self._request_json("POST", "/plan_path", payload=payload, timeout=12.0)
+
     def execute_plan(self, plan_id: str) -> Dict[str, Any]:
-        return self._request_json("POST", "/execute", payload={"plan_id": plan_id}, timeout=45.0)
+        return self._request_json("POST", "/execute", payload={"plan_id": plan_id}, timeout=90.0)
 
     def stop(self) -> Dict[str, Any]:
         return self._request_json("POST", "/stop", payload={}, timeout=3.0)
