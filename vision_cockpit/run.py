@@ -74,10 +74,11 @@ def print_startup_banner() -> None:
     print(f"  监听地址     : http://{SERVER_HOST}:{SERVER_PORT}")
     print("-" * 68)
     print("  请使用 iPad Safari（横屏）或本机浏览器访问以下地址：")
-    print(f"    • 本机访问 : http://127.0.0.1:{SERVER_PORT}")
+    print(f"    • 3D 中控台    : http://127.0.0.1:{SERVER_PORT}/")
+    print(f"    • L1 桌面标定  : http://127.0.0.1:{SERVER_PORT}/arm")
     for alias, ip in ips:
         tag = "★ 推荐(同网段)" if ip.startswith("192.168.1.") else ""
-        print(f"    • [{alias}] http://{ip}:{SERVER_PORT}  {tag}")
+        print(f"    • [{alias}] http://{ip}:{SERVER_PORT}/arm  {tag}")
     print("-" * 68)
     print("  提示：若 iPad 无法访问，请确认 PC 与 iPad 在同一 Wi-Fi，")
     print("        并放行 Windows 防火墙 TCP 8000 端口。")

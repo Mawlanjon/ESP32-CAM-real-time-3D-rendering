@@ -24,6 +24,7 @@ from .config import (
     MAX_DISTANCE_M,
     MIN_DISTANCE_M,
     YOLO_CONF_THRESHOLD,
+    YOLO_ENABLED,
     YOLO_IMG_SIZE,
     YOLO_IOU_THRESHOLD,
     YOLO_SEG_MODEL_PATH,
@@ -156,6 +157,12 @@ class VisionDetector:
         logger.info("视觉感知后台线程已停止")
 
     def _load_models(self) -> None:
+        if not YOLO_ENABLED:
+            logger.info("YOLO_ENABLED=0，跳过 YOLO 模型加载（轻量化模式）")
+            self._model = None
+            self.depth_engine.load(preferred_device="cpu")
+            return
+
         import torch
         from ultralytics import YOLO
 
@@ -221,6 +228,10 @@ class VisionDetector:
             self._latest_clean_jpeg = data
             self._clean_jpeg_seq = seq
         return data
+
+    def get_latest_clean_frame(self) -> Tuple[Optional[np.ndarray], int, bool]:
+        with self._lock:
+            return self._latest_clean_frame, self._clean_frame_seq, self._camera_connected
 
     def get_latest_binary_3d(self) -> Tuple[bytes, int]:
         with self._lock:

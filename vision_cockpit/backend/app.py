@@ -5,18 +5,22 @@ import time
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
+from .arm_bridge import ArmBridge
 from .camera_stream import ESP32CameraStream
 from .config import (
+    ARM_BRIDGE_URL,
     ESP32_STREAM_URL,
     FRONTEND_DIR,
     VIDEO_STREAM_FPS,
     WS_PUSH_HZ,
 )
 from .detector import VisionDetector
+from .table_workspace import TableWorkspace, generate_printable_mat_png
 from .vehicle_bridge import VehicleBridge
 
 logging.basicConfig(
@@ -29,6 +33,57 @@ logger = logging.getLogger("vision_cockpit.app")
 camera_stream = ESP32CameraStream(ESP32_STREAM_URL)
 vision_detector = VisionDetector(camera_stream)
 vehicle_bridge = VehicleBridge()
+table_workspace = TableWorkspace()
+arm_bridge = ArmBridge(ARM_BRIDGE_URL)
+
+
+class TableConfigRequest(BaseModel):
+    width_mm: float | None = None
+    height_mm: float | None = None
+    marker_size_mm: float | None = None
+    grid_step_mm: float | None = None
+    use_corners: bool | None = None
+
+
+class TableLockRequest(BaseModel):
+    locked: bool
+
+
+class CameraUrlRequest(BaseModel):
+    url: str
+
+
+class ArmUrlRequest(BaseModel):
+    url: str
+
+
+class ArmPlanRequest(BaseModel):
+    x: float | None = None
+    y: float | None = None
+    z: float | None = None
+    dx: float | None = None
+    dy: float | None = None
+    dz: float | None = None
+    qx: float | None = None
+    qy: float | None = None
+    qz: float | None = None
+    qw: float | None = None
+    speed_scale: float = 0.05
+
+
+class ArmPlanTableRequest(BaseModel):
+    x_mm: float
+    y_mm: float
+    z_offset_mm: float = 30.0
+    speed_scale: float = 0.05
+
+
+class ArmExecuteRequest(BaseModel):
+    plan_id: str
+
+
+class ArmCalibRecordRequest(BaseModel):
+    slot: str  # "p0" | "p1" | "p2"
 
 
 @asynccontextmanager
@@ -61,6 +116,207 @@ async def ironman_visor() -> FileResponse:
     return FileResponse(str(FRONTEND_DIR / "ironman.html"))
 
 
+@app.get("/arm")
+async def arm_workbench() -> FileResponse:
+    """L1 外置固定相机桌面标定与机械臂视觉工作台。"""
+    return FileResponse(str(FRONTEND_DIR / "arm.html"))
+
+
+@app.get("/api/table/status")
+async def api_table_status() -> JSONResponse:
+    status = table_workspace.get_status()
+    status["camera_connected"] = camera_stream.is_connected
+    status["esp32_url"] = camera_stream.stream_url
+    return JSONResponse(status)
+
+
+@app.post("/api/table/config")
+async def api_table_config(req: TableConfigRequest) -> JSONResponse:
+    status = table_workspace.update_config(
+        width_mm=req.width_mm,
+        height_mm=req.height_mm,
+        marker_size_mm=req.marker_size_mm,
+        grid_step_mm=req.grid_step_mm,
+        use_corners=req.use_corners,
+    )
+    return JSONResponse(status)
+
+
+@app.post("/api/table/lock")
+async def api_table_lock(req: TableLockRequest) -> JSONResponse:
+    status = table_workspace.set_locked(req.locked)
+    return JSONResponse(status)
+
+
+@app.post("/api/camera/url")
+async def api_camera_url(req: CameraUrlRequest) -> JSONResponse:
+    url = camera_stream.set_stream_url(req.url)
+    return JSONResponse({"status": "ok", "esp32_url": url})
+
+
+# ===================== L0 / L2 / L3 机械臂控制与标定 API =====================
+
+@app.get("/api/arm/status")
+async def api_arm_status() -> JSONResponse:
+    data = await asyncio.to_thread(arm_bridge.get_status)
+    return JSONResponse(data)
+
+
+@app.post("/api/arm/url")
+async def api_arm_url(req: ArmUrlRequest) -> JSONResponse:
+    url = arm_bridge.set_bridge_url(req.url)
+    return JSONResponse({"ok": True, "bridge_url": url})
+
+
+@app.post("/api/arm/plan")
+async def api_arm_plan(req: ArmPlanRequest) -> JSONResponse:
+    payload = {k: v for k, v in req.model_dump().items() if v is not None}
+    res = await asyncio.to_thread(arm_bridge.plan_pose, payload)
+    ok = bool(res.get("ok"))
+    if ok:
+        tp = res.get("target_pose") or {}
+        detail = (
+            f"基座 ({tp.get('x', 0)*1000:.1f}, {tp.get('y', 0)*1000:.1f}, {tp.get('z', 0)*1000:.1f}) mm"
+            f" | 位移 {res.get('distance_mm', '--')} mm | 限速 {res.get('speed_scale', '--')}"
+        )
+    else:
+        detail = str(res.get("error") or "规划失败")
+    arm_bridge.append_history("点动规划", ok, detail, {"plan_id": res.get("plan_id")})
+    return JSONResponse(res, status_code=200 if ok else 400)
+
+
+@app.post("/api/arm/plan_table")
+async def api_arm_plan_table(req: ArmPlanTableRequest) -> JSONResponse:
+    st_tbl = table_workspace.get_status()
+    # 安全范围检查：目标点需在标定桌面附近（允许轻微外扩 30mm）
+    margin = 30.0
+    if not (-margin <= req.x_mm <= st_tbl["width_mm"] + margin and -margin <= req.y_mm <= st_tbl["height_mm"] + margin):
+        err_msg = f"桌面坐标 ({req.x_mm:.1f}, {req.y_mm:.1f})mm 超出安全工作区范围"
+        arm_bridge.append_history("L3 规划", False, err_msg)
+        return JSONResponse({"ok": False, "error": err_msg}, status_code=400)
+    pose, err = arm_bridge.table_to_base_pose(req.x_mm, req.y_mm, req.z_offset_mm)
+    if err or pose is None:
+        arm_bridge.append_history("L3 规划", False, err or "坐标变换失败")
+        return JSONResponse({"ok": False, "error": err or "坐标变换失败"}, status_code=400)
+    pose["speed_scale"] = req.speed_scale
+    res = await asyncio.to_thread(arm_bridge.plan_pose, pose)
+    res["table_target_mm"] = {"x_mm": round(req.x_mm, 1), "y_mm": round(req.y_mm, 1), "z_offset_mm": round(req.z_offset_mm, 1)}
+    ok = bool(res.get("ok"))
+    if ok:
+        tp = res.get("target_pose") or {}
+        detail = (
+            f"桌面 ({req.x_mm:.1f}, {req.y_mm:.1f}) +{req.z_offset_mm:.0f}mm → "
+            f"基座 ({tp.get('x', 0)*1000:.1f}, {tp.get('y', 0)*1000:.1f}, {tp.get('z', 0)*1000:.1f}) mm"
+            f" | 位移 {res.get('distance_mm', '--')} mm"
+        )
+    else:
+        detail = f"桌面 ({req.x_mm:.1f}, {req.y_mm:.1f}) mm 失败: {res.get('error')}"
+    arm_bridge.append_history("L3 规划", ok, detail, {"plan_id": res.get("plan_id")})
+    return JSONResponse(res, status_code=200 if ok else 400)
+
+
+@app.post("/api/arm/execute")
+async def api_arm_execute(req: ArmExecuteRequest) -> JSONResponse:
+    res = await asyncio.to_thread(arm_bridge.execute_plan, req.plan_id)
+    ok = bool(res.get("ok"))
+    detail = f"plan={req.plan_id}"
+    if ok:
+        # 执行完成后读一次实际落点位姿，写入运行记录方便核对精度
+        st = await asyncio.to_thread(arm_bridge.get_status)
+        pose = (st.get("state") or {}).get("pose") if st.get("connected") else None
+        if pose:
+            detail = (
+                f"落点基座 ({pose['x']*1000:.1f}, {pose['y']*1000:.1f}, {pose['z']*1000:.1f}) mm"
+                f" (plan={req.plan_id})"
+            )
+            res["landed_pose"] = pose
+    else:
+        detail = f"执行失败 ({req.plan_id}): {res.get('error')}"
+    arm_bridge.append_history("执行", ok, detail, {"plan_id": req.plan_id})
+    return JSONResponse(res, status_code=200 if ok else 400)
+
+
+@app.post("/api/arm/stop")
+async def api_arm_stop() -> JSONResponse:
+    res = await asyncio.to_thread(arm_bridge.stop)
+    arm_bridge.append_history("急停", True, "触发 STOP 急停指令")
+    return JSONResponse(res)
+
+
+@app.post("/api/arm/history/clear")
+async def api_arm_history_clear() -> JSONResponse:
+    arm_bridge.clear_history()
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/arm/calib/record")
+async def api_arm_calib_record(req: ArmCalibRecordRequest) -> JSONResponse:
+    st = await asyncio.to_thread(arm_bridge.get_status)
+    if not st.get("connected") or not st.get("state") or not st["state"].get("pose"):
+        return JSONResponse({"ok": False, "error": "机械臂 VM 桥接未连接，无法读取当前位姿"}, status_code=400)
+    if not st["state"].get("joint_states_fresh"):
+        return JSONResponse({"ok": False, "error": "/joint_states 未刷新，拒绝采集标定点"}, status_code=400)
+    tbl = table_workspace.get_status()
+    res = arm_bridge.record_point(
+        slot=req.slot,
+        pose=st["state"]["pose"],
+        expected_w_mm=tbl["width_mm"],
+        expected_h_mm=tbl["height_mm"],
+    )
+    return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+
+@app.post("/api/arm/calib/clear")
+async def api_arm_calib_clear() -> JSONResponse:
+    res = arm_bridge.clear_alignment()
+    return JSONResponse(res)
+
+
+@app.get("/api/table/pixel_to_mm")
+async def api_table_pixel_to_mm(
+    u: float = Query(..., description="图像像素 X (0 ~ frame_w)"),
+    v: float = Query(..., description="图像像素 Y (0 ~ frame_h)"),
+) -> JSONResponse:
+    res = table_workspace.pixel_to_table(u, v)
+    if res is None:
+        return JSONResponse({"calibrated": False, "x_mm": None, "y_mm": None})
+    x_mm, y_mm = res
+    st = table_workspace.get_status()
+    inside = 0.0 <= x_mm <= st["width_mm"] and 0.0 <= y_mm <= st["height_mm"]
+    return JSONResponse(
+        {
+            "calibrated": True,
+            "x_mm": round(x_mm, 1),
+            "y_mm": round(y_mm, 1),
+            "inside": inside,
+        }
+    )
+
+
+@app.get("/api/table/mat.png")
+async def api_table_mat_png(
+    width_mm: float | None = Query(default=None),
+    height_mm: float | None = Query(default=None),
+    marker_size_mm: float | None = Query(default=None),
+    dpi: int = Query(default=200, ge=100, le=300),
+) -> Response:
+    """下载可直接按 100% 实际大小打印的 A4 ArUco 标定垫 PNG。"""
+    st = table_workspace.get_status()
+    w_mm = width_mm if width_mm is not None else st["width_mm"]
+    h_mm = height_mm if height_mm is not None else st["height_mm"]
+    m_mm = marker_size_mm if marker_size_mm is not None else st["marker_size_mm"]
+    png_bytes = generate_printable_mat_png(w_mm, h_mm, m_mm, dpi=dpi)
+    filename = f"aruco_table_mat_{int(w_mm)}x{int(h_mm)}mm.png"
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.get("/api/status")
 async def api_status() -> JSONResponse:
     perception = vision_detector.get_perception_snapshot()
@@ -90,6 +346,13 @@ async def _mjpeg_generator(mode: str = "rgb") -> AsyncGenerator[bytes, None]:
             jpeg = vision_detector.get_latest_raw_jpeg()
         elif mode == "clean":
             jpeg = vision_detector.get_latest_clean_jpeg()
+        elif mode == "table":
+            clean_frame, clean_seq, clean_conn = vision_detector.get_latest_clean_frame()
+            if clean_frame is not None and clean_conn:
+                jpeg = table_workspace.render_jpeg_for_frame(clean_frame, clean_seq)
+            else:
+                raw_frame, raw_seq, raw_conn = camera_stream.get_latest_frame()
+                jpeg = table_workspace.render_jpeg_for_frame(raw_frame, raw_seq if raw_conn else -1)
         else:
             jpeg = vision_detector.get_latest_jpeg()
         if jpeg:
@@ -150,6 +413,20 @@ async def depth_feed() -> StreamingResponse:
     """转发 Depth Anything V2 实时伪彩色深度图 MJPEG 流。"""
     return StreamingResponse(
         _mjpeg_generator(mode="depth"),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
+
+
+@app.get("/table_feed")
+async def table_feed() -> StreamingResponse:
+    """转发 L1 桌面 ArUco 标定与毫米网格叠加 MJPEG 流。"""
+    return StreamingResponse(
+        _mjpeg_generator(mode="table"),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
             "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",

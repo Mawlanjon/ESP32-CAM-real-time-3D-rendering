@@ -16,6 +16,7 @@ FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
 
 # YOLOv8 推理配置（优先使用像素级实例分割模型 yolov8n-seg.pt，自动回退 yolov8n.pt）
+YOLO_ENABLED = os.getenv("YOLO_ENABLED", "1") == "1"
 YOLO_SEG_MODEL_PATH = BASE_DIR / "yolov8n-seg.pt"
 YOLO_MODEL_PATH = os.getenv(
     "YOLO_MODEL_PATH",
@@ -90,3 +91,6 @@ STM32_SERIAL_BAUDRATE = int(os.getenv("STM32_SERIAL_BAUDRATE", "115200"))
 STM32_UDP_ENABLED = False
 STM32_UDP_HOST = os.getenv("STM32_UDP_HOST", "192.168.1.20")
 STM32_UDP_PORT = int(os.getenv("STM32_UDP_PORT", "9000"))
+
+# Ubuntu 虚拟机 ROS MoveIt HTTP 桥接地址 (终端 4)
+ARM_BRIDGE_URL = os.getenv("ARM_BRIDGE_URL", "http://192.168.1.60:8088")
